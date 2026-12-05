@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
-  X, Printer, FileDown, Trash2, Calendar
+  X, Printer, FileDown, Trash2, Calendar, Bike
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -8,6 +8,13 @@ import { api } from '../../services/api.js';
 import { obtenerPedidosBorrados } from '../../services/historialBorrados.js';
 
 const formatoPesos = (valor) => `$${(parseFloat(valor) || 0).toLocaleString('es-AR')}`;
+
+const escaparHtml = (valor) =>
+  String(valor ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 
 const obtenerMedioPago = (p) => {
   if (!p?.pagado || p.pagado === '0' || p.pagado === 0) return 'PENDIENTE';
@@ -108,6 +115,15 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
     }
   };
 
+  const contarProductosPedido = (p) => {
+    const items = parsearDetalle(p.pedido ?? p.detalle);
+    if (items.length > 0) {
+      return items.reduce((acc, item) => acc + (Math.max(1, parseInt(item.cantidad, 10) || 1)), 0);
+    }
+    const cantCampo = parseInt(p.cantidad, 10);
+    return !Number.isNaN(cantCampo) && cantCampo > 0 ? cantCampo : 1;
+  };
+
   const obtenerTextoDetallePedido = (p) => {
     const items = parsearDetalle(p.pedido ?? p.detalle);
     if (items.length > 0) {
@@ -116,6 +132,156 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
         .join(', ');
     }
     return typeof p.detalle === 'string' && p.detalle.trim() !== '' ? p.detalle : '-';
+  };
+
+  // Resumen de cuentas por repartidor (viajes = clientes/pedidos, productos = unidades llevadas)
+  const cuentasRepartidores = useMemo(() => {
+    const ordenados = ordenarPedidosAscendente(pedidos);
+    const mapa = {};
+
+    ordenados.forEach((p) => {
+      if (p.statu?.startsWith('ENTREGADO_') && p.statu !== 'ENTREGADO_0') {
+        const nombre = p.statu.replace('ENTREGADO_', '').trim() || 'Sin nombre';
+        const productosCant = contarProductosPedido(p);
+        const importePedido = parseFloat(p.importe) || 0;
+        const extraPedido = parseFloat(p.pago_repartidor) || 0;
+
+        if (!mapa[nombre]) {
+          mapa[nombre] = {
+            repartidor: nombre,
+            viajes: 0,
+            productos: 0,
+            importePedidos: 0,
+            pagosExtras: 0
+          };
+        }
+
+        mapa[nombre].viajes += 1;
+        mapa[nombre].productos += productosCant;
+        mapa[nombre].importePedidos += importePedido;
+        mapa[nombre].pagosExtras += extraPedido;
+      }
+    });
+
+    return Object.values(mapa).map((item) => {
+      const comisionProductos = item.productos * valorComisionBase;
+      const totalPagar = comisionProductos + item.pagosExtras;
+      return {
+        ...item,
+        comisionProductos,
+        totalPagar
+      };
+    });
+  }, [pedidos, valorComisionBase]);
+
+  // Ticket térmico 58mm compacto con cuenta del repartidor (sin listar cada viaje)
+  const imprimirCuentaRepartidor = (cuenta) => {
+    if (!cuenta) return;
+    const ventana = window.open('', '_blank', 'scrollbars=yes,resizable=yes');
+    if (!ventana) {
+      alert('Permití las ventanas emergentes en el navegador para imprimir el ticket.');
+      return;
+    }
+
+    ventana.document.write(`
+      <html>
+        <head>
+          <style>
+            @page { margin: 0; }
+            body {
+              font-family: 'Courier New', monospace;
+              width: 175px;
+              padding: 4px 2px 42px 2px;
+              margin: 0;
+              color: #000;
+              background: #fff;
+              text-transform: lowercase;
+              font-weight: 900;
+              font-size: 12px;
+            }
+            .header {
+              text-align: center;
+              border-bottom: 2px dashed #000;
+              padding-bottom: 5px;
+              margin-bottom: 8px;
+            }
+            .resumen-linea {
+              display: flex;
+              justify-content: space-between;
+              padding: 4px 0;
+              font-size: 12px;
+              border-bottom: 1px dotted #000;
+            }
+            .total-caja {
+              margin-top: 10px;
+              border: 2px solid #000;
+              padding: 6px;
+              text-align: center;
+            }
+            .corte-final {
+              margin-top: 28px;
+              padding-top: 8px;
+              border-top: 2px dashed #000;
+              text-align: center;
+              font-size: 11px;
+              letter-spacing: 1px;
+            }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <div style="font-size: 16px;">bar los primos</div>
+            <div style="font-size: 11px; margin-top: 2px;">cuenta repartidor</div>
+            <div style="font-size: 14px; margin-top: 4px;">${escaparHtml(cuenta.repartidor)}</div>
+            <div style="font-size: 10px; margin-top: 2px;">fecha: ${escaparHtml(fechaManual)}</div>
+          </div>
+
+          <div>
+            <div class="resumen-linea">
+              <span>viajes:</span>
+              <span>${cuenta.viajes}</span>
+            </div>
+            <div class="resumen-linea">
+              <span>productos:</span>
+              <span>${cuenta.productos}</span>
+            </div>
+            <div class="resumen-linea">
+              <span>comision c/u:</span>
+              <span>${formatoPesos(valorComisionBase)}</span>
+            </div>
+            <div class="resumen-linea">
+              <span>importe pedidos:</span>
+              <span>${formatoPesos(cuenta.importePedidos)}</span>
+            </div>
+            ${
+              cuenta.pagosExtras > 0
+                ? `<div class="resumen-linea"><span>extras:</span><span>${formatoPesos(cuenta.pagosExtras)}</span></div>`
+                : ''
+            }
+          </div>
+
+          <div class="total-caja">
+            <div style="font-size: 10px;">a pagar repartidor</div>
+            <div style="font-size: 20px; margin-top: 2px;">${formatoPesos(cuenta.totalPagar)}</div>
+          </div>
+
+          <div class="corte-final">- - - - - - - - - - - -</div>
+
+          <script>
+            window.onload = () => {
+              window.onafterprint = () => {
+                setTimeout(() => window.close(), 200);
+              };
+              window.print();
+              setTimeout(() => {
+                if (!window.closed) window.close();
+              }, 3000);
+            };
+          </script>
+        </body>
+      </html>
+    `);
+    ventana.document.close();
   };
 
   // 3. GENERACIÓN DE PDF (DETALLE DE PEDIDOS PRIMERO EN ORDEN ASCENDENTE)
@@ -148,7 +314,7 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
       doc.setFont(undefined, 'normal');
       doc.setTextColor(240, 240, 240);
       doc.text(`Fecha: ${fechaManual}`, 14, 26);
-      doc.text(`Comisión viaje: ${formatoPesos(valorComisionBase)}`, 74, 26);
+      doc.text(`Comisión prod.: ${formatoPesos(valorComisionBase)}`, 74, 26);
       doc.text(`Pedidos: ${pedidosAscendentes.length}`, 154, 26);
 
       doc.setTextColor(0, 0, 0);
@@ -240,32 +406,26 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
         }
       });
 
-      // --- 2. LOGÍSTICA DE REPARTIDORES ---
-      const logistica = {};
+      // --- 2. LOGÍSTICA DE REPARTIDORES (POR PRODUCTO LLEVADO) ---
       let viajesMostrador = 0;
-      let totalViajesReparto = 0;
+      let totalProductosReparto = 0;
       let totalPagarRepartidores = 0;
 
       pedidosAscendentes.forEach((p) => {
         if (p.statu === 'ENTREGADO_0') {
           viajesMostrador++;
-        } else if (p.statu?.startsWith('ENTREGADO_')) {
-          const repartidor = p.statu.replace('ENTREGADO_', '').trim() || 'Sin nombre';
-          if (!logistica[repartidor]) logistica[repartidor] = { viajes: 0, pagosExtras: 0 };
-          logistica[repartidor].viajes++;
-          logistica[repartidor].pagosExtras += parseFloat(p.pago_repartidor) || 0;
         }
       });
 
-      const filasLogistica = Object.entries(logistica).map(([nom, d]) => {
-        const pagoTotal = (d.viajes * valorComisionBase) + d.pagosExtras;
-        totalViajesReparto += d.viajes;
-        totalPagarRepartidores += pagoTotal;
-        return [nom, d.viajes, formatoPesos(pagoTotal)];
+      const filasLogistica = cuentasRepartidores.map((c) => {
+        totalProductosReparto += c.productos;
+        totalPagarRepartidores += c.totalPagar;
+        return [c.repartidor, c.viajes, c.productos, formatoPesos(c.totalPagar)];
       });
 
       if (filasLogistica.length > 0) {
-        filasLogistica.push(['TOTAL REPARTIDORES', totalViajesReparto, formatoPesos(totalPagarRepartidores)]);
+        const totalViajesAll = cuentasRepartidores.reduce((acc, c) => acc + c.viajes, 0);
+        filasLogistica.push(['TOTAL REPARTIDORES', totalViajesAll, totalProductosReparto, formatoPesos(totalPagarRepartidores)]);
       }
 
       yActual = doc.lastAutoTable.finalY + 13;
@@ -275,14 +435,15 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
 
       autoTable(doc, {
         startY: yActual + 3,
-        head: [['REPARTIDOR', 'VIAJES', 'TOTAL A PAGAR']],
-        body: filasLogistica.length > 0 ? filasLogistica : [['Sin repartos registrados', 0, formatoPesos(0)]],
+        head: [['REPARTIDOR', 'VIAJES', 'PRODUCTOS', 'TOTAL A PAGAR']],
+        body: filasLogistica.length > 0 ? filasLogistica : [['Sin repartos registrados', 0, 0, formatoPesos(0)]],
         theme: 'grid',
         headStyles: { fillColor: [30, 30, 30], textColor: [255, 255, 255], fontSize: 9 },
         styles: { fontSize: 9.5, textColor: [0, 0, 0], cellPadding: 2.5 },
         columnStyles: {
           1: { halign: 'center' },
-          2: { halign: 'right' }
+          2: { halign: 'center' },
+          3: { halign: 'right' }
         },
         didParseCell: (data) => {
           if (filasLogistica.length > 0 && data.row.index === filasLogistica.length - 1) {
@@ -426,12 +587,12 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
 
   // 4. IMPRESIÓN RÁPIDA DE TICKET
   const imprimirTicketRapido = () => {
-    const ventana = window.open('', '_blank', 'height=500,width=300');
+    const ventana = window.open('', '_blank');
     if (!ventana) return;
 
     ventana.document.write(`
       <html>
-        <body style="font-family:monospace; text-align:center; font-weight:900; text-transform:uppercase; padding:10px;">
+        <body style="font-family:monospace; text-align:center; font-weight:900; text-transform:uppercase; padding:10px 10px 42px 10px;">
           <h3>BAR LOS PRIMOS</h3>
           <p>CIERRE: ${fechaManual}</p>
           <hr>
@@ -443,6 +604,7 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
           <div style="border:3px solid #000; font-size:20px; margin:10px 0; padding:5px;">
             TOTAL CAJA: ${formatoPesos(totalCaja)}
           </div>
+          <div style="margin-top:28px; padding-top:8px; border-top:2px dashed #000; font-size:11px;">- - - - - - - - - - - -</div>
           <script>window.onload=()=>{window.print();window.close();}</script>
         </body>
       </html>
@@ -496,9 +658,9 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
 
       {modalAbierto && (
         <div className="fixed inset-0 bg-black/95 backdrop-blur-md z-[999] flex items-center justify-center p-4">
-          <div className="bg-[#0f1115] border border-white/10 w-full max-w-sm rounded-[32px] overflow-hidden shadow-2xl font-black">
+          <div className="bg-[#0f1115] border border-white/10 w-full max-w-sm rounded-[32px] overflow-hidden shadow-2xl font-black max-h-[90vh] flex flex-col">
 
-            <div className="p-6 pb-2 flex justify-between items-center">
+            <div className="p-6 pb-2 flex justify-between items-center shrink-0">
               <h3 className="text-white uppercase text-[9px] tracking-[0.2em] opacity-50">resumen de jornada</h3>
               <button
                 type="button"
@@ -510,7 +672,7 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
               </button>
             </div>
 
-            <div className="p-8 pt-4 space-y-6">
+            <div className="p-8 pt-4 space-y-6 overflow-y-auto">
               <div className="space-y-4">
                 <div className="bg-white/5 border border-white/10 rounded-2xl p-3 flex items-center gap-3">
                   <Calendar size={18} className="text-orange-500" />
@@ -523,7 +685,7 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
                 </div>
                 <div className="flex justify-between px-2">
                   <span className="text-[9px] text-gray-500 uppercase">Comisión Repartos:</span>
-                  <span className="text-[9px] text-white uppercase">{formatoPesos(valorComisionBase)} c/u</span>
+                  <span className="text-[9px] text-white uppercase">{formatoPesos(valorComisionBase)} c/prod.</span>
                 </div>
                 <div className="flex justify-between px-2">
                   <span className="text-[9px] text-gray-500 uppercase">Transferencias ({pedidosTransf.length}):</span>
@@ -533,6 +695,48 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
                   <span className="text-[9px] text-gray-500 uppercase">Pedidos Borrados ({pedidosBorrados.length}):</span>
                   <span className="text-[9px] text-red-400 uppercase">{formatoPesos(totalAnuladoBorrados)}</span>
                 </div>
+              </div>
+
+              {/* TICKETS DE CUENTA POR REPARTIDOR */}
+              <div className="space-y-2 border-t border-white/10 pt-4">
+                <div className="flex items-center gap-2 px-1">
+                  <Bike size={14} className="text-orange-500" />
+                  <span className="text-[9px] text-gray-400 uppercase tracking-wider">
+                    Tickets cuenta repartidores
+                  </span>
+                </div>
+
+                {cuentasRepartidores.length === 0 ? (
+                  <p className="text-[9px] text-gray-600 uppercase px-1">
+                    Sin repartos asignados hoy.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {cuentasRepartidores.map((cuenta) => (
+                      <div
+                        key={cuenta.repartidor}
+                        className="bg-white/5 border border-white/10 rounded-2xl p-3 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[10px] text-white uppercase truncate">
+                            {cuenta.repartidor}
+                          </p>
+                          <p className="text-[9px] text-gray-400 uppercase">
+                            {cuenta.viajes} {cuenta.viajes === 1 ? 'viaje' : 'viajes'} · {cuenta.productos} prod. · {formatoPesos(cuenta.totalPagar)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => imprimirCuentaRepartidor(cuenta)}
+                          disabled={bloqueado}
+                          className="bg-orange-500 text-black px-3 py-2 rounded-xl text-[9px] font-black uppercase flex items-center gap-1 hover:bg-orange-400 transition-colors shrink-0 disabled:opacity-50"
+                        >
+                          <Printer size={12} /> Ticket
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-2">

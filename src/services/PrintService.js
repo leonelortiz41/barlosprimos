@@ -11,6 +11,63 @@ const limpiarNombre = (nombre) => {
   return escaparHtml(String(nombre).trim().toLowerCase());
 };
 
+const extraerNombreSolo = (pedidoData) => {
+  const esObj = typeof pedidoData === 'object' && pedidoData !== null;
+
+  const candidatoDirecto = esObj
+    ? pedidoData.cliente ??
+      pedidoData.nombreCliente ??
+      pedidoData.nombre_cliente ??
+      pedidoData.nombre ??
+      ''
+    : pedidoData ?? '';
+
+  let texto = String(candidatoDirecto).trim();
+
+  if (!texto && esObj && typeof pedidoData.detalleTicket === 'string') {
+    const matchTicket = pedidoData.detalleTicket.match(
+      /(?:cliente|nombre)\s*:\s*([^·|\n]+)/i
+    );
+    if (matchTicket?.[1]) {
+      texto = matchTicket[1].trim();
+    }
+  }
+
+  const numeroMesaFallback =
+    esObj && pedidoData.mesa
+      ? `mesa #${String(pedidoData.mesa).trim()}`
+      : 'cliente';
+
+  if (!texto) return numeroMesaFallback;
+
+  // 1. Quita prefijos tipo [WEB] o [MESA #2] y separadores iniciales
+  texto = texto
+    .replace(/^\[[^\]]*\]\s*/g, '')
+    .replace(/^[·|\s]+/g, '')
+    .trim();
+
+  // 2. Quita aclaraciones entre paréntesis o corchetes
+  texto = texto.replace(/[\[(].*?[\])]/g, ' ').trim();
+
+  // 3. Corta antes del primer separador (·, |, /, guiones con o sin espacios)
+  texto = texto.split(/\s*(?:·|\||\/|\s*-\s*|–|—)\s*/)[0].trim();
+
+  // 4. Corta antes de etiquetas o palabras típicas pegadas
+  texto = texto
+    .split(
+      /\s+(?:tel:?|cel:?|wp:?|whatsapp:?|dir:?|direccion:?|dirección:?|envio:?|envío:?|pago:?|total:?|retira)\b/i
+    )[0]
+    .trim();
+
+  // 5. Limpia separadores residuales y colapsa espacios
+  texto = texto.replace(/[·|]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+  if (!texto) return numeroMesaFallback;
+
+  // Toma como máximo las primeras 3 palabras
+  return texto.split(' ').slice(0, 3).join(' ');
+};
+
 const parsearItemsPedido = (pedidoData) => {
   const fuente = pedidoData?.pedido ?? pedidoData?.detalle;
 
@@ -40,6 +97,14 @@ const parsearItemsPedido = (pedidoData) => {
 
 const esPedidoPagado = (pagado) => {
   return ['TRANSF', 'EFECTIVO', 1, '1', true].includes(pagado);
+};
+
+const obtenerEtiquetaPagoCliente = (pagado) => {
+  if (pagado === 'TRANSF') return 'pagado (transf)';
+  if (pagado === 'EFECTIVO' || pagado === 1 || pagado === '1' || pagado === true) {
+    return 'pagado (efectivo)';
+  }
+  return '';
 };
 
 const abrirYImprimirHtml = (html) => {
@@ -75,7 +140,7 @@ const ESTILOS_BASE_TERMICA = `
   body {
     font-family: 'Courier New', monospace;
     width: 175px;
-    padding: 2px;
+    padding: 4px 2px 42px 2px;
     margin: 0;
     color: #000;
     background: #fff;
@@ -86,7 +151,15 @@ const ESTILOS_BASE_TERMICA = `
     text-align: center;
     border-bottom: 2px dashed #000;
     margin-bottom: 8px;
-    padding-bottom: 4px;
+    padding-bottom: 5px;
+  }
+  .corte-final {
+    margin-top: 28px;
+    padding-top: 8px;
+    border-top: 2px dashed #000;
+    text-align: center;
+    font-size: 11px;
+    letter-spacing: 1px;
   }
 `;
 
@@ -119,12 +192,7 @@ export const imprimirComanda = (pedidoData, tipo = 'COCINA') => {
         )
     ) || 0;
 
-  const textoPago =
-    pedidoData.pagado === 'TRANSF'
-      ? 'PAGADO (TRANSF)'
-      : pedidoData.pagado === 'EFECTIVO' || pedidoData.pagado === 1 || pedidoData.pagado === '1'
-      ? 'PAGADO (EFECTIVO)'
-      : 'PENDIENTE';
+  const etiquetaPago = esCliente ? obtenerEtiquetaPagoCliente(pedidoData.pagado) : '';
 
   const filasProductos =
     itemsArray.length > 0
@@ -142,11 +210,11 @@ export const imprimirComanda = (pedidoData, tipo = 'COCINA') => {
                   <strong>${nombreItem}</strong>
                   ${
                     esCliente
-                      ? `<br><small><strong>pu: $${Math.round(precioUnitario)}</strong></small>`
+                      ? `<div class="pu-linea">c/u: $${Math.round(precioUnitario)}</div>`
                       : ''
                   }
                 </td>
-                <td style="text-align:right;">
+                <td class="col-importe">
                   <strong>${esCliente ? `$${Math.round(subtotal)}` : ''}</strong>
                 </td>
               </tr>
@@ -175,44 +243,66 @@ export const imprimirComanda = (pedidoData, tipo = 'COCINA') => {
       ? escaparHtml(idCrudo)
       : 'S/N';
 
+  const nombreCocina = limpiarNombre(extraerNombreSolo(pedidoData));
+
   const contenido = `
     <html>
       <head>
         <style>
           ${ESTILOS_BASE_TERMICA}
+          .subtitulo-local {
+            font-size: 10px;
+            letter-spacing: 1px;
+            margin-top: 2px;
+          }
           .info-interna {
             text-align: center;
             border: 2px solid #000;
-            margin: 5px 0;
-            padding: 4px;
-            display: ${esCliente ? 'none' : 'block'};
+            margin: 6px 0 8px 0;
+            padding: 5px 4px;
           }
           .tabla { width: 100%; border-collapse: collapse; }
           .item-row { border-bottom: 1px dotted #000; }
-          .col-cant { font-size: 17px; width: 35px; vertical-align: top; }
-          .nom-prod { font-size: 16px; }
+          .item-row td { padding: 5px 0; vertical-align: top; }
+          .col-cant { font-size: 16px; width: 32px; }
+          .nom-prod { font-size: 15px; padding-right: 4px; }
+          .pu-linea { font-size: 11px; margin-top: 2px; }
+          .col-importe { font-size: 14px; text-align: right; white-space: nowrap; }
           .total-box {
             margin-top: 10px;
             border: 2px solid #000;
-            text-align: right;
-            padding: 5px;
+            padding: 6px;
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
           }
+          .total-label { font-size: 12px; }
+          .total-monto { font-size: 24px; }
           .metodo-pago {
-            font-size: 10px;
+            font-size: 11px;
             text-align: center;
-            margin-top: 5px;
-            display: ${esCliente ? 'block' : 'none'};
+            margin-top: 7px;
+            padding: 3px;
+            border: 1px solid #000;
           }
         </style>
       </head>
       <body>
-        <div class="header">
-          <strong><span style="font-size: 18px;">Bar Los Primos</span></strong>
-        </div>
-        <div class="info-interna">
-          <strong>#${numeroPedido}</strong><br>
-          <strong>${limpiarNombre(pedidoData.cliente)}</strong>
-        </div>
+        ${
+          esCliente
+            ? `
+          <div class="header">
+            <div style="font-size: 18px;">bar los primos</div>
+            <div class="subtitulo-local">comprobante</div>
+          </div>
+        `
+            : `
+          <div class="info-interna">
+            <strong>#${numeroPedido}</strong><br>
+            <strong>${nombreCocina}</strong>
+          </div>
+        `
+        }
 
         <table class="tabla">
           <tbody>
@@ -224,13 +314,19 @@ export const imprimirComanda = (pedidoData, tipo = 'COCINA') => {
           esCliente
             ? `
           <div class="total-box">
-            <small>total a pagar</small><br>
-            <span style="font-size: 26px;">$${Math.round(totalCalculado)}</span>
+            <span class="total-label">total</span>
+            <span class="total-monto">$${Math.round(totalCalculado)}</span>
           </div>
-          <div class="metodo-pago">*** ${escaparHtml(textoPago)} ***</div>
+          ${
+            etiquetaPago
+              ? `<div class="metodo-pago">*** ${escaparHtml(etiquetaPago)} ***</div>`
+              : ''
+          }
         `
             : ''
         }
+
+        <div class="corte-final">- - - - - - - - - - - -</div>
 
         ${SCRIPT_IMPRESION}
       </body>
@@ -330,6 +426,8 @@ export const imprimirHojaRuta = (nombreRepartidor, pedidos = []) => {
           <small>total efectivo a entregar:</small><br>
           <span style="font-size: 22px;">$${Math.round(totalEfectivo)}</span>
         </div>
+
+        <div class="corte-final">- - - - - - - - - - - -</div>
 
         ${SCRIPT_IMPRESION}
       </body>

@@ -666,7 +666,7 @@ const Cuaderno = ({ onPendientesChange = () => {} }) => {
                           className="inline-flex items-center gap-1 text-[11px] font-black uppercase bg-white/10 hover:bg-emerald-600 disabled:opacity-50 text-emerald-300 hover:text-white border border-white/15 px-3 py-1.5 rounded-xl transition-colors cursor-pointer"
                         >
                           <Check size={13} />
-                          <span>{confirmandoId === String(ped.id) ? 'Guardando...' : 'Confirmado'}</span>
+                          <span>{confirmandoId === String(ped.id) ? 'Guardando...' : 'Confirmar'}</span>
                         </button>
                       </div>
                     </div>

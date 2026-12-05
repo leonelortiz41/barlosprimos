@@ -65,6 +65,56 @@ const limpiarNombreEdicion = (rawCliente = '') => {
         .toUpperCase();
 };
 
+const normalizarItemCajero = (item = {}, index = 0) => {
+    const cantidad = Math.max(1, parseInt(item.cantidad ?? 1, 10) || 1);
+
+    const precioUnitario =
+        Number(
+            item.precioUnitario ??
+                item.precio_unitario ??
+                (item.hidden_precio != null ? Number(item.hidden_precio) / cantidad : null) ??
+                (item.precio != null ? Number(item.precio) / cantidad : 0)
+        ) || 0;
+
+    const subtotal = Math.round(
+        Number(item.hidden_precio ?? item.precio ?? precioUnitario * cantidad) || 0
+    );
+
+    const nombreBase = String(item.hidden_nombre ?? item.nombre ?? 'PRODUCTO')
+        .trim()
+        .toUpperCase();
+
+    const notasTexto = Array.isArray(item.notas)
+        ? item.notas
+              .map((n) => (typeof n === 'string' ? n.trim() : n?.texto ?? n?.nombre ?? ''))
+              .filter(Boolean)
+              .join(', ')
+              .toUpperCase()
+        : typeof item.notas === 'string'
+        ? item.notas.trim().toUpperCase()
+        : '';
+
+    const hiddenNombre =
+        notasTexto && !nombreBase.includes(notasTexto)
+            ? `${nombreBase} (${notasTexto})`
+            : nombreBase;
+
+    const hiddenClase = String(item.hidden_clase ?? item.clase ?? '')
+        .trim()
+        .toLowerCase();
+
+    return {
+        ...item,
+        id: `${item.id ?? 'item'}-${index}-${generarIdItem()}`,
+        cantidad,
+        precioUnitario: precioUnitario || (subtotal / cantidad),
+        hidden_nombre: hiddenNombre,
+        hidden_precio: subtotal,
+        hidden_clase: hiddenClase,
+        imagen: item.imagen || null
+    };
+};
+
 const PuntoVenta = () => {
     const { descontarStock } = useContext(StockContext);
     const inputBusquedaRef = useRef(null);
@@ -126,20 +176,9 @@ const PuntoVenta = () => {
                 if (edicionGuardada) {
                     const data = JSON.parse(edicionGuardada);
                     if (Array.isArray(data.carrito)) {
-                        const carritoNormalizado = data.carrito.map((item) => {
-                            const cant = item.cantidad || 1;
-                            const subtotal = Number(item.hidden_precio) || 0;
-                            return {
-                                ...item,
-                                id: item.id || generarIdItem(),
-                                cantidad: cant,
-                                precioUnitario:
-                                    typeof item.precioUnitario === 'number'
-                                        ? item.precioUnitario
-                                        : subtotal / cant,
-                                hidden_precio: Math.round(subtotal)
-                            };
-                        });
+                        const carritoNormalizado = data.carrito.map((item, idx) =>
+                            normalizarItemCajero(item, idx)
+                        );
 
                         setIdEdicion(data.idPedido);
                         setCliente(limpiarNombreEdicion(data.cliente || ""));
@@ -267,21 +306,22 @@ const PuntoVenta = () => {
         setProcesando(true);
         setAvisoEstado("");
         try {
-            const importeTotal = carrito.reduce(
+            const carritoListo = carrito.map((item, idx) => normalizarItemCajero(item, idx));
+            const importeTotal = carritoListo.reduce(
                 (acc, i) => acc + Math.round(Number(i.hidden_precio) || 0),
                 0
             );
-            const cantidadTotal = carrito.reduce(
+            const cantidadTotal = carritoListo.reduce(
                 (acc, i) => acc + (i.cantidad || 1),
                 0
             );
-            const resumenTexto = carrito
+            const resumenTexto = carritoListo
                 .map((i) => `${i.cantidad || 1}x ${i.hidden_nombre}`)
                 .join(', ');
 
             const pedidoFinal = {
                 cliente: clienteLimpio,
-                pedido: carrito,
+                pedido: carritoListo,
                 detalle: resumenTexto,
                 detalleTicket: resumenTexto,
                 importe: importeTotal,
@@ -324,13 +364,13 @@ const PuntoVenta = () => {
 
                 imprimirComanda({ ...pedidoFinal, id: idGenerado ?? "S/N" });
 
-                const sumaPanSan = carrito
+                const sumaPanSan = carritoListo
                     .filter((i) =>
                         ['milanesas', 'hamburguesas', 'lomitos'].includes(i.hidden_clase)
                     )
                     .reduce((acc, i) => acc + (i.cantidad || 1), 0);
 
-                const sumapPapas = carrito
+                const sumapPapas = carritoListo
                     .filter((i) => i.hidden_nombre?.includes('PAPAS'))
                     .reduce((acc, i) => acc + (i.cantidad || 1), 0);
 
