@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  X, Printer, FileDown, Trash2, Calendar, Bike
+  X, Printer, FileDown, Trash2, Calendar, Bike, AlertTriangle
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -74,8 +74,29 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
     }
   }, [modalAbierto]);
 
-  // 2. LÓGICA DE DINERO Y TRANSFERENCIAS
+  // 2. LÓGICA DE DINERO, TRANSFERENCIAS Y PENDIENTES
   const esPagado = (p) => p.pagado && p.pagado !== '0' && p.pagado !== 0;
+  const esEntregado = (p) => typeof p?.statu === 'string' && p.statu.startsWith('ENTREGADO_');
+
+  const pedidosConPendientes = useMemo(() => {
+    return ordenarPedidosAscendente(pedidos)
+      .map((p) => {
+        const faltaPago = !esPagado(p);
+        const faltaEntrega = !esEntregado(p);
+        if (!faltaPago && !faltaEntrega) return null;
+
+        const faltantes = [];
+        if (faltaPago) faltantes.push('sin pagar');
+        if (faltaEntrega) faltantes.push('sin entregar');
+
+        return {
+          ...p,
+          faltantesTexto: faltantes.join(' y ')
+        };
+      })
+      .filter(Boolean);
+  }, [pedidos]);
+
   const pedidosPagados = pedidos.filter(esPagado);
   const pedidosTransf = pedidos.filter((p) => p.pagado === 'TRANSF');
 
@@ -134,7 +155,6 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
     return typeof p.detalle === 'string' && p.detalle.trim() !== '' ? p.detalle : '-';
   };
 
-  // Resumen de cuentas por repartidor (viajes = clientes/pedidos, productos = unidades llevadas)
   const cuentasRepartidores = useMemo(() => {
     const ordenados = ordenarPedidosAscendente(pedidos);
     const mapa = {};
@@ -174,10 +194,25 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
     });
   }, [pedidos, valorComisionBase]);
 
-  // Ticket térmico 58mm compacto con cuenta del repartidor (sin listar cada viaje)
+  const confirmarSiHayPendientes = (accionTexto) => {
+    if (pedidosConPendientes.length === 0) return true;
+    const resumen = pedidosConPendientes
+      .slice(0, 8)
+      .map((p) => `#${p.id ?? 'S/N'} ${p.cliente || 'S/N'} (${p.faltantesTexto})`)
+      .join('\n');
+    const extra =
+      pedidosConPendientes.length > 8
+        ? `\n...y ${pedidosConPendientes.length - 8} más.`
+        : '';
+
+    return window.confirm(
+      `⚠️ HAY ${pedidosConPendientes.length} PEDIDO(S) PENDIENTE(S):\n\n${resumen}${extra}\n\n¿Querés continuar con "${accionTexto}" de todas formas?`
+    );
+  };
+
   const imprimirCuentaRepartidor = (cuenta) => {
     if (!cuenta) return;
-    const ventana = window.open('', '_blank', 'scrollbars=yes,resizable=yes');
+    const ventana = window.open('', '_blank', );
     if (!ventana) {
       alert('Permití las ventanas emergentes en el navegador para imprimir el ticket.');
       return;
@@ -287,6 +322,8 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
   // 3. GENERACIÓN DE PDF (DETALLE DE PEDIDOS PRIMERO EN ORDEN ASCENDENTE)
   const descargarPDFReporte = async () => {
     if (enviandoPDF) return;
+    if (!confirmarSiHayPendientes('enviar y descargar el Reporte PDF')) return;
+
     setEnviandoPDF(true);
 
     try {
@@ -301,7 +338,6 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
       const pageWidth = doc.internal.pageSize.width;
       const pageHeight = doc.internal.pageSize.height;
 
-      // --- ENCABEZADO EN ALTO CONTRASTE (B/N) ---
       doc.setFillColor(20, 20, 20);
       doc.rect(0, 0, pageWidth, 36, 'F');
 
@@ -319,7 +355,6 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
 
       doc.setTextColor(0, 0, 0);
 
-      // --- RESUMEN FINANCIERO ---
       autoTable(doc, {
         startY: 42,
         head: [['EFECTIVO', 'TRANSFERENCIAS', 'TOTAL CAJA', 'VENTA / PENDIENTE']],
@@ -334,7 +369,6 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
         bodyStyles: { fontSize: 10.5, fontStyle: 'bold', textColor: [0, 0, 0], halign: 'center' }
       });
 
-      // --- 1. DETALLE DE PEDIDOS (ORDEN ASCENDENTE) ---
       let yActual = doc.lastAutoTable.finalY + 12;
       doc.setFontSize(11.5);
       doc.setFont(undefined, 'bold');
@@ -406,7 +440,6 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
         }
       });
 
-      // --- 2. LOGÍSTICA DE REPARTIDORES (POR PRODUCTO LLEVADO) ---
       let viajesMostrador = 0;
       let totalProductosReparto = 0;
       let totalPagarRepartidores = 0;
@@ -457,7 +490,6 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
       doc.setFont(undefined, 'bold');
       doc.text(`Pedidos retirados por mostrador: ${viajesMostrador}`, 14, doc.lastAutoTable.finalY + 7);
 
-      // --- 3. VENTAS POR CATEGORÍA (MAYOR A MENOR) ---
       const stats = {};
       let totalUnidades = 0;
 
@@ -503,7 +535,6 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
         }
       });
 
-      // --- 4. PEDIDOS BORRADOS (ORDEN ASCENDENTE) ---
       yActual = doc.lastAutoTable.finalY + 14;
       doc.setFontSize(11.5);
       doc.setFont(undefined, 'bold');
@@ -551,7 +582,6 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
         }
       });
 
-      // --- PIE DE PÁGINA EN TODAS LAS HOJAS ---
       const totalPages = doc.internal.getNumberOfPages();
       for (let i = 1; i <= totalPages; i++) {
         doc.setPage(i);
@@ -565,10 +595,8 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
         );
       }
 
-      // Descarga local inmediata como respaldo
       doc.save(`CIERRE_PRIMOS_${fechaManual}.pdf`);
 
-      // Envío por email al dueño
       const pdfBase64 = doc.output('datauristring').split(',')[1];
       try {
         await api.enviarReporteEmail({
@@ -587,6 +615,8 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
 
   // 4. IMPRESIÓN RÁPIDA DE TICKET
   const imprimirTicketRapido = () => {
+    if (!confirmarSiHayPendientes('imprimir el Ticket Rápido')) return;
+
     const ventana = window.open('', '_blank');
     if (!ventana) return;
 
@@ -604,7 +634,7 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
           <div style="border:3px solid #000; font-size:20px; margin:10px 0; padding:5px;">
             TOTAL CAJA: ${formatoPesos(totalCaja)}
           </div>
-          <div style="margin-top:28px; padding-top:8px; border-top:2px dashed #000; font-size:11px;">- - - - - - - - - - - -</div>
+          <div style="margin-top:28px; padding-top:8px; border-top:2px dashed #000; font-size:11px;">- - - - - - - - - - - - - - - -</div>
           <script>window.onload=()=>{window.print();window.close();}</script>
         </body>
       </html>
@@ -629,6 +659,8 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
 
   const handleReiniciarDia = async () => {
     if (reiniciandoDia || enviandoPDF) return;
+    if (!confirmarSiHayPendientes('reiniciar el día y borrar el cuaderno')) return;
+
     const confirmado = window.confirm(
       '⚠️ ¿BORRAR TODO EL CUADERNO?\n\nSe eliminarán todos los pedidos para empezar un nuevo día y se deshabilitará la página web si está activa.'
     );
@@ -658,24 +690,32 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
 
       {modalAbierto && (
         <div className="fixed inset-0 bg-black/95 backdrop-blur-md z-[999] flex items-center justify-center p-4">
-          <div className="bg-[#0f1115] border border-white/10 w-full max-w-sm rounded-[32px] overflow-hidden shadow-2xl font-black max-h-[90vh] flex flex-col">
+          <div className="bg-[#0f1115] border border-white/10 w-full max-w-4xl rounded-[32px] overflow-hidden shadow-2xl font-black">
 
-            <div className="p-6 pb-2 flex justify-between items-center shrink-0">
-              <h3 className="text-white uppercase text-[9px] tracking-[0.2em] opacity-50">resumen de jornada</h3>
+            {/* CABECERA */}
+            <div className="px-7 py-5 border-b border-white/10 flex justify-between items-center">
+              <div>
+                <h3 className="text-white uppercase text-xs tracking-[0.2em]">
+                  Cierre de Jornada · Bar Los Primos
+                </h3>
+              </div>
               <button
                 type="button"
                 onClick={() => setModalAbierto(false)}
                 disabled={bloqueado}
-                className="text-gray-500 hover:text-white disabled:opacity-50"
+                className="text-gray-500 hover:text-white disabled:opacity-50 p-1"
               >
-                <X size={20} />
+                <X size={22} />
               </button>
             </div>
 
-            <div className="p-8 pt-4 space-y-6 overflow-y-auto">
-              <div className="space-y-4">
+            {/* CUERPO EN 2 COLUMNAS PARA QUE ENTRE TODO SIN SCROLL */}
+            <div className="p-7 grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+
+              {/* COLUMNA IZQUIERDA: FECHA, RESUMEN Y TICKETS REPARTIDORES */}
+              <div className="space-y-5">
                 <div className="bg-white/5 border border-white/10 rounded-2xl p-3 flex items-center gap-3">
-                  <Calendar size={18} className="text-orange-500" />
+                  <Calendar size={18} className="text-orange-500 shrink-0" />
                   <input
                     type="date"
                     value={fechaManual}
@@ -683,89 +723,138 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
                     className="bg-transparent text-white outline-none w-full text-sm font-black uppercase"
                   />
                 </div>
-                <div className="flex justify-between px-2">
-                  <span className="text-[9px] text-gray-500 uppercase">Comisión Repartos:</span>
-                  <span className="text-[9px] text-white uppercase">{formatoPesos(valorComisionBase)} c/prod.</span>
+
+                <div className="bg-white/[0.03] border border-white/10 rounded-2xl p-4 space-y-2.5">
+                  <div className="flex justify-between">
+                    <span className="text-[10px] text-gray-500 uppercase">Comisión Repartos:</span>
+                    <span className="text-[10px] text-white uppercase">{formatoPesos(valorComisionBase)} c/prod.</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[10px] text-gray-500 uppercase">Transferencias ({pedidosTransf.length}):</span>
+                    <span className="text-[10px] text-blue-400 uppercase">{formatoPesos(montoTransf)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[10px] text-gray-500 uppercase">Pedidos Borrados ({pedidosBorrados.length}):</span>
+                    <span className="text-[10px] text-red-400 uppercase">{formatoPesos(totalAnuladoBorrados)}</span>
+                  </div>
                 </div>
-                <div className="flex justify-between px-2">
-                  <span className="text-[9px] text-gray-500 uppercase">Transferencias ({pedidosTransf.length}):</span>
-                  <span className="text-[9px] text-blue-400 uppercase">{formatoPesos(montoTransf)}</span>
-                </div>
-                <div className="flex justify-between px-2">
-                  <span className="text-[9px] text-gray-500 uppercase">Pedidos Borrados ({pedidosBorrados.length}):</span>
-                  <span className="text-[9px] text-red-400 uppercase">{formatoPesos(totalAnuladoBorrados)}</span>
+
+                {/* TICKETS DE CUENTA POR REPARTIDOR */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2 px-1">
+                    <Bike size={15} className="text-orange-500" />
+                    <span className="text-[10px] text-gray-300 uppercase tracking-wider">
+                      Tickets cuenta repartidores
+                    </span>
+                  </div>
+
+                  {cuentasRepartidores.length === 0 ? (
+                    <p className="text-[10px] text-gray-600 uppercase px-1">
+                      Sin repartos asignados hoy.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {cuentasRepartidores.map((cuenta) => (
+                        <div
+                          key={cuenta.repartidor}
+                          className="bg-white/5 border border-white/10 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-[11px] text-white uppercase truncate">
+                              {cuenta.repartidor}
+                            </p>
+                            <p className="text-[9px] text-gray-400 uppercase">
+                              {cuenta.viajes} {cuenta.viajes === 1 ? 'viaje' : 'viajes'} · {cuenta.productos} prod. · {formatoPesos(cuenta.totalPagar)}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => imprimirCuentaRepartidor(cuenta)}
+                            disabled={bloqueado}
+                            className="bg-orange-500 text-black px-3 py-2 rounded-xl text-[9px] font-black uppercase flex items-center gap-1 hover:bg-orange-400 transition-colors shrink-0 disabled:opacity-50"
+                          >
+                            <Printer size={12} /> Ticket
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {/* TICKETS DE CUENTA POR REPARTIDOR */}
-              <div className="space-y-2 border-t border-white/10 pt-4">
-                <div className="flex items-center gap-2 px-1">
-                  <Bike size={14} className="text-orange-500" />
-                  <span className="text-[9px] text-gray-400 uppercase tracking-wider">
-                    Tickets cuenta repartidores
-                  </span>
-                </div>
-
-                {cuentasRepartidores.length === 0 ? (
-                  <p className="text-[9px] text-gray-600 uppercase px-1">
-                    Sin repartos asignados hoy.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {cuentasRepartidores.map((cuenta) => (
-                      <div
-                        key={cuenta.repartidor}
-                        className="bg-white/5 border border-white/10 rounded-2xl p-3 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-[10px] text-white uppercase truncate">
-                            {cuenta.repartidor}
-                          </p>
-                          <p className="text-[9px] text-gray-400 uppercase">
-                            {cuenta.viajes} {cuenta.viajes === 1 ? 'viaje' : 'viajes'} · {cuenta.productos} prod. · {formatoPesos(cuenta.totalPagar)}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => imprimirCuentaRepartidor(cuenta)}
-                          disabled={bloqueado}
-                          className="bg-orange-500 text-black px-3 py-2 rounded-xl text-[9px] font-black uppercase flex items-center gap-1 hover:bg-orange-400 transition-colors shrink-0 disabled:opacity-50"
-                        >
-                          <Printer size={12} /> Ticket
-                        </button>
+              {/* COLUMNA DERECHA: ADVERTENCIA DESTACADA + ACCIONES DE CIERRE */}
+              <div className="space-y-4">
+                {pedidosConPendientes.length > 0 ? (
+                  <div className="bg-red-500/15 border-2 border-red-500/60 rounded-2xl p-4 space-y-2.5 shadow-[0_0_25px_rgba(239,68,68,0.15)]">
+                    <div className="flex items-center justify-between gap-2 text-red-400">
+                      <div className="flex items-center gap-2">
+                        <AlertTriangle size={18} className="shrink-0 text-red-400 animate-pulse" />
+                        <span className="text-xs uppercase tracking-wider">
+                          ¡Atención! Pedidos pendientes
+                        </span>
                       </div>
-                    ))}
+                      <span className="bg-red-500 text-white text-[10px] px-2.5 py-0.5 rounded-full">
+                        {pedidosConPendientes.length}
+                      </span>
+                    </div>
+
+                    <p className="text-[10px] text-red-200/90 uppercase leading-snug">
+                      Revisá antes de cerrar si faltó marcar pago, entrega o borrar alguno:
+                    </p>
+
+                    <div className="space-y-1.5 pt-1">
+                      {pedidosConPendientes.map((ped) => (
+                        <div
+                          key={ped.id ?? `${ped.cliente}-${ped.faltantesTexto}`}
+                          className="bg-black/50 border border-red-500/25 rounded-xl px-3 py-1.5 flex items-center justify-between gap-2 text-[10px]"
+                        >
+                          <span className="text-white truncate">
+                            #{ped.id ?? 'S/N'} · {ped.cliente || 'S/N'}
+                          </span>
+                          <span className="text-amber-300 uppercase shrink-0">
+                            {ped.faltantesTexto}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-4">
+                    <p className="text-[10px] text-emerald-400 uppercase tracking-wider">
+                      Todo al día: no hay pedidos sin pagar ni sin entregar.
+                    </p>
                   </div>
                 )}
-              </div>
 
-              <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={imprimirTicketRapido}
+                    disabled={bloqueado}
+                    className="bg-white text-black py-4 rounded-2xl font-black text-[10px] uppercase flex flex-col items-center gap-2 hover:bg-orange-500 transition-all disabled:opacity-50"
+                  >
+                    <Printer size={18} /> Ticket Rápido
+                  </button>
+                  <button
+                    type="button"
+                    onClick={descargarPDFReporte}
+                    disabled={bloqueado}
+                    className="bg-blue-600 text-white py-4 rounded-2xl font-black text-[10px] uppercase flex flex-col items-center gap-2 hover:bg-blue-500 transition-all disabled:opacity-50"
+                  >
+                    <FileDown size={18} /> {enviandoPDF ? 'Enviando...' : 'Reporte PDF'}
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  onClick={imprimirTicketRapido}
+                  onClick={handleReiniciarDia}
                   disabled={bloqueado}
-                  className="bg-white text-black py-4 rounded-2xl font-black text-[10px] uppercase flex flex-col items-center gap-2 hover:bg-orange-500 transition-all disabled:opacity-50"
+                  className="w-full bg-red-600/15 text-red-400 py-4 rounded-2xl font-black text-[10px] uppercase flex items-center justify-center gap-3 border border-red-500/30 hover:bg-red-600 hover:text-white transition-all shadow-lg disabled:opacity-50"
                 >
-                  <Printer size={18} /> Ticket Rápido
-                </button>
-                <button
-                  type="button"
-                  onClick={descargarPDFReporte}
-                  disabled={bloqueado}
-                  className="bg-blue-600 text-white py-4 rounded-2xl font-black text-[10px] uppercase flex flex-col items-center gap-2 hover:bg-blue-500 transition-all disabled:opacity-50"
-                >
-                  <FileDown size={18} /> {enviandoPDF ? 'Enviando...' : 'Reporte PDF'}
+                  <Trash2 size={16} /> {reiniciandoDia ? 'Reiniciando...' : 'Reiniciar Día'}
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={handleReiniciarDia}
-                disabled={bloqueado}
-                className="w-full bg-red-600/10 text-red-500 py-4 rounded-2xl font-black text-[10px] uppercase flex items-center justify-center gap-3 border border-red-500/20 hover:bg-red-600 hover:text-white transition-all shadow-lg disabled:opacity-50"
-              >
-                <Trash2 size={16} /> {reiniciandoDia ? 'Reiniciando...' : 'Reiniciar Día'}
-              </button>
             </div>
           </div>
         </div>
