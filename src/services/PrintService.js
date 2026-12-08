@@ -68,6 +68,55 @@ const extraerNombreSolo = (pedidoData) => {
   return texto.split(' ').slice(0, 3).join(' ');
 };
 
+const esPedidoMesa = (pedidoData) => {
+  if (!pedidoData || typeof pedidoData !== 'object') return false;
+
+  const camposMesa = [
+    pedidoData.mesa,
+    pedidoData.tipo,
+    pedidoData.modalidad,
+    pedidoData.tipo_pedido,
+    pedidoData.tipoPedido,
+    pedidoData.lugar,
+    pedidoData.origen
+  ];
+
+  const tieneCampoMesa = camposMesa.some((val) => {
+    if (val === undefined || val === null || val === '') return false;
+    if (typeof val === 'number') return val > 0;
+    return String(val).toLowerCase().includes('mesa');
+  });
+
+  if (tieneCampoMesa) return true;
+
+  const textosCombinados = [
+    pedidoData.cliente,
+    pedidoData.detalleTicket,
+    typeof pedidoData.detalle === 'string' ? pedidoData.detalle : ''
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  return /\bmesa\b/.test(textosCombinados);
+};
+
+const obtenerEtiquetaMesaCocina = (pedidoData) => {
+  const mesaDirecta = pedidoData?.mesa;
+  if (mesaDirecta !== undefined && mesaDirecta !== null && String(mesaDirecta).trim() !== '') {
+    const limp = String(mesaDirecta).replace(/^mesa\s*#?\s*/i, '').trim();
+    return limp ? `mesa #${limp.toLowerCase()}` : 'mesa';
+  }
+
+  const textoFuente = `${pedidoData?.cliente ?? ''} ${pedidoData?.detalleTicket ?? ''}`;
+  const match = textoFuente.match(/\bmesa\s*#?\s*([a-z0-9]+)/i);
+  if (match?.[1]) {
+    return `mesa #${match[1].toLowerCase()}`;
+  }
+
+  return 'mesa';
+};
+
 const parsearItemsPedido = (pedidoData) => {
   const fuente = pedidoData?.pedido ?? pedidoData?.detalle;
 
@@ -181,6 +230,8 @@ export const imprimirComanda = (pedidoData, tipo = 'COCINA') => {
   if (!pedidoData) return;
 
   const esCliente = tipo === 'CLIENTE';
+  const esMesa = !esCliente && esPedidoMesa(pedidoData);
+  const etiquetaMesa = esMesa ? obtenerEtiquetaMesaCocina(pedidoData) : '';
   const itemsArray = parsearItemsPedido(pedidoData);
 
   const totalCalculado =
@@ -261,6 +312,10 @@ export const imprimirComanda = (pedidoData, tipo = 'COCINA') => {
             margin: 6px 0 8px 0;
             padding: 5px 4px;
           }
+          .linea-mesa {
+            margin-top: 3px;
+            font-size: 13px;
+          }
           .tabla { width: 100%; border-collapse: collapse; }
           .item-row { border-bottom: 1px dotted #000; }
           .item-row td { padding: 5px 0; vertical-align: top; }
@@ -300,6 +355,7 @@ export const imprimirComanda = (pedidoData, tipo = 'COCINA') => {
           <div class="info-interna">
             <strong>#${numeroPedido}</strong><br>
             <strong>${nombreCocina}</strong>
+            ${esMesa ? `<div class="linea-mesa"><strong>${escaparHtml(etiquetaMesa)}</strong></div>` : ''}
           </div>
         `
         }
@@ -326,7 +382,7 @@ export const imprimirComanda = (pedidoData, tipo = 'COCINA') => {
             : ''
         }
 
-        <div class="corte-final">- - - - - - - - - - - -</div>
+        <div class="corte-final"></div>
 
         ${SCRIPT_IMPRESION}
       </body>
