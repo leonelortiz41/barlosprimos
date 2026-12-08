@@ -5,6 +5,7 @@ import FilaPedido from '../components/Admin/FilaPedido';
 import CardRepartidor from '../components/Admin/CardRepartidor';
 import ResumenCaja from '../components/Admin/ResumenCaja';
 import HeaderAdmin from '../components/Admin/HeaderAdmin';
+import { useRespaldoVivo } from '../hooks/useRespaldoVivo';
 import {
   LayoutDashboard,
   Users,
@@ -237,7 +238,7 @@ const reproducirAvisoPedido = () => {
   }
 };
 
-const Cuaderno = ({ onPendientesChange = () => {} }) => {
+const Cuaderno = ({ onPendientesChange = () => { } }) => {
   const [pedidos, setPedidos] = useState([]);
   const [repartidores, setRepartidores] = useState([]);
   const [configs, setConfigs] = useState([]);
@@ -248,8 +249,8 @@ const Cuaderno = ({ onPendientesChange = () => {} }) => {
   const [desplegableAbierto, setDesplegableAbierto] = useState(false);
   const [confirmandoId, setConfirmandoId] = useState(null);
   const [confirmandoTodos, setConfirmandoTodos] = useState(false);
-
   const idsConocidosRef = useRef(null);
+  useRespaldoVivo(pedidos);
 
   const fetchData = useCallback(async ({ silencioso = false } = {}) => {
     if (!silencioso) {
@@ -371,10 +372,10 @@ const Cuaderno = ({ onPendientesChange = () => {} }) => {
         prev.map((item) =>
           String(item.id) === idStr
             ? {
-                ...item,
-                cliente: clienteFormateado,
-                direccion: item.direccion || direccionExtraida || ''
-              }
+              ...item,
+              cliente: clienteFormateado,
+              direccion: item.direccion || direccionExtraida || ''
+            }
             : item
         )
       );
