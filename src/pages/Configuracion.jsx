@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { api } from '../services/api.js';
+import { api, normalizarTurnoActivo } from '../services/api.js';
 import { Utensils, Truck, DollarSign } from 'lucide-react';
 
 import SeccionCarta from '../components/Config/SeccionCarta.jsx';
@@ -7,6 +7,7 @@ import SeccionRepartidores from '../components/Config/SeccionRepartidores.jsx';
 import SeccionPrecios from '../components/Config/SeccionPrecios.jsx';
 
 const PRODUCTOS_INICIALES = {
+  menus: [],
   milanesas: [],
   hamburguesas: [],
   lomitos: [],
@@ -25,7 +26,7 @@ const extraerLista = (resultado) => {
   return [];
 };
 
-const Configuracion = () => {
+const Configuracion = ({ turno = 'NOCHE' }) => {
   const [activeTab, setActiveTab] = useState('menu');
   const [cargando, setCargando] = useState(true);
   const [datos, setDatos] = useState({
@@ -37,8 +38,9 @@ const Configuracion = () => {
   const cargarDatos = useCallback(async () => {
     setCargando(true);
     try {
-      const [mila, hamb, lom, pizz, emp, pap, plat, beb, reps, conf] =
+      const [men, mila, hamb, lom, pizz, emp, pap, plat, beb, reps, conf] =
         await Promise.allSettled([
+          api.getMenus(),
           api.getMilanesas(),
           api.getHamburguesas(),
           api.getLomitos(),
@@ -53,6 +55,7 @@ const Configuracion = () => {
 
       setDatos({
         productos: {
+          menus: extraerLista(men),
           milanesas: extraerLista(mila),
           hamburguesas: extraerLista(hamb),
           lomitos: extraerLista(lom),
@@ -79,6 +82,8 @@ const Configuracion = () => {
   const sinProductosAun = Object.values(datos.productos).every(
     (lista) => !Array.isArray(lista) || lista.length === 0
   );
+
+  const turnoActual = normalizarTurnoActivo(turno);
 
   return (
     <div className="max-w-5xl mx-auto pb-20 px-4">
@@ -118,6 +123,7 @@ const Configuracion = () => {
             )}
             <SeccionCarta
               productos={datos.productos}
+              turnoActivo={turnoActual}
               cargando={cargando}
               refresh={cargarDatos}
             />

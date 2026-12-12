@@ -10,6 +10,7 @@ import Tildador from '../components/POS/Tildador';
 import ResumenPedido from '../components/POS/ResumenPedido';
 
 const REGLAS_MENU = {
+    menus: { adicionales: false, ingredientes: false },
     milanesas: { adicionales: true, ingredientes: true },
     hamburguesas: { adicionales: true, ingredientes: true },
     lomitos: { adicionales: true, ingredientes: true },
@@ -115,7 +116,7 @@ const normalizarItemCajero = (item = {}, index = 0) => {
     };
 };
 
-const PuntoVenta = () => {
+const PuntoVenta = ({ turno = 'NOCHE' }) => {
     const { descontarStock } = useContext(StockContext);
     const inputBusquedaRef = useRef(null);
 
@@ -147,7 +148,8 @@ const PuntoVenta = () => {
     useEffect(() => {
         const cargarTodo = async () => {
             try {
-                const [mila, hamb, lom, pizz, emp, pap, beb, pla, resConfigs] = await Promise.all([
+                const [men, mila, hamb, lom, pizz, emp, pap, beb, pla, resConfigs] = await Promise.all([
+                    api.getMenus(),
                     api.getMilanesas(),
                     api.getHamburguesas(),
                     api.getLomitos(),
@@ -160,6 +162,7 @@ const PuntoVenta = () => {
                 ]);
 
                 setProductos({
+                    menus: men.data || [],
                     milanesas: mila.data || [],
                     hamburguesas: hamb.data || [],
                     lomitos: lom.data || [],
@@ -416,6 +419,7 @@ const PuntoVenta = () => {
                 <div className="flex-1 h-full overflow-hidden">
                     <ListaProductos
                         productos={productos}
+                        turno={turno}
                         filtro={filtro}
                         setFiltro={setFiltro}
                         onSeleccionar={seleccionarProducto}

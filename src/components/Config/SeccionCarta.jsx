@@ -11,6 +11,15 @@ const AGREGADOS_RAPIDOS = [
   'CHEDDAR'
 ];
 
+const OPCIONES_TURNO = [
+  { value: 'AMBOS', label: 'Ambos turnos' },
+  { value: 'MEDIODIA', label: 'Solo mediodía' },
+  { value: 'NOCHE', label: 'Solo noche' }
+];
+
+const turnoPorDefectoCategoria = (categoria) =>
+  String(categoria || '').trim().toLowerCase() === 'menus' ? 'MEDIODIA' : 'AMBOS';
+
 export const comprimirImagenEnNavegador = (archivo, maxAncho = 800, calidad = 0.78) =>
   new Promise((resolve, reject) => {
     if (!archivo || !archivo.type.startsWith('image/')) {
@@ -71,6 +80,7 @@ const SeccionCarta = ({ productos = {}, refresh }) => {
     nombre: '',
     precio: '',
     categoria: categoriaInicial,
+    turno: turnoPorDefectoCategoria(categoriaInicial),
     descripcion: ''
   });
   const [imagenComprimida, setImagenComprimida] = useState(null);
@@ -87,6 +97,14 @@ const SeccionCarta = ({ productos = {}, refresh }) => {
     Number(nuevo.precio) >= 0 &&
     !guardando &&
     !procesandoImagen;
+
+  const manejarCambioCategoria = (nuevaCategoria) => {
+    setNuevo((prev) => ({
+      ...prev,
+      categoria: nuevaCategoria,
+      turno: turnoPorDefectoCategoria(nuevaCategoria)
+    }));
+  };
 
   const alternarAgregadoRapido = (agregado) => {
     setNuevo((prev) => {
@@ -147,10 +165,12 @@ const SeccionCarta = ({ productos = {}, refresh }) => {
     setGuardando(true);
     try {
       const descripcionLimpia = String(nuevo.descripcion || '').trim().toUpperCase();
+      const turnoLimpio = String(nuevo.turno || turnoPorDefectoCategoria(nuevo.categoria)).toUpperCase();
       const payload = {
         ...nuevo,
         nombre: nuevo.nombre.trim().toUpperCase(),
         precio: Number(nuevo.precio),
+        turno: turnoLimpio,
         descripcion: descripcionLimpia
       };
       if (imagenComprimida?.dataUrl) {
@@ -215,12 +235,29 @@ const SeccionCarta = ({ productos = {}, refresh }) => {
               </label>
               <select
                 value={nuevo.categoria}
-                onChange={(e) => setNuevo({ ...nuevo, categoria: e.target.value })}
+                onChange={(e) => manejarCambioCategoria(e.target.value)}
                 className="input-dark w-full rounded-xl bg-black/70 border border-white/15 px-3 py-2 text-xs font-bold text-white uppercase outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition-all cursor-pointer"
               >
                 {categoriasDisponibles.map((cat) => (
                   <option key={cat} value={cat} className="bg-[#111318] text-white">
                     {cat.toUpperCase()}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="w-full sm:w-36">
+              <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1 ml-1">
+                Turno
+              </label>
+              <select
+                value={nuevo.turno}
+                onChange={(e) => setNuevo({ ...nuevo, turno: e.target.value })}
+                className="input-dark w-full rounded-xl bg-black/70 border border-white/15 px-3 py-2 text-xs font-bold text-white uppercase outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 transition-all cursor-pointer"
+              >
+                {OPCIONES_TURNO.map((op) => (
+                  <option key={op.value} value={op.value} className="bg-[#111318] text-white">
+                    {op.label.toUpperCase()}
                   </option>
                 ))}
               </select>

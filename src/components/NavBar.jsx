@@ -1,15 +1,44 @@
+import React, { useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { ShoppingCart, LayoutDashboard, Utensils, Settings, Globe } from 'lucide-react';
+import { ShoppingCart, LayoutDashboard, Utensils, Settings, Globe, Sun, Moon } from 'lucide-react';
+import { api, normalizarTurnoActivo } from '../services/api';
 
-const Navbar = ({ tiendaAbierta = true, pedidosPorConfirmar = 0 }) => {
+const Navbar = ({
+  tiendaAbierta = true,
+  pedidosPorConfirmar = 0,
+  turno = 'NOCHE',
+  onCambiarTurno
+}) => {
+  const [cambiandoTurno, setCambiandoTurno] = useState(false);
+
   const linkBase =
     'flex items-center gap-2 font-bold text-xs sm:text-sm transition-all pb-1 rounded-lg';
   const active = `${linkBase} text-orange-500 border-b-2 border-orange-500 rounded-b-none`;
   const inactive = `${linkBase} text-gray-400 hover:text-white`;
   const hayPendientes = pedidosPorConfirmar > 0;
+  const turnoActivo = normalizarTurnoActivo(turno);
+
+  const handleToggleTurno = async (nuevoTurno) => {
+    const objetivo = normalizarTurnoActivo(nuevoTurno);
+    if (cambiandoTurno || objetivo === turnoActivo) return;
+
+    setCambiandoTurno(true);
+    try {
+      if (typeof onCambiarTurno === 'function') {
+        await onCambiarTurno(objetivo);
+      } else {
+        await api.setTurnoWeb(objetivo);
+      }
+    } catch (err) {
+      console.error('Error al cambiar el turno desde Navbar:', err);
+      alert('No se pudo cambiar el turno.');
+    } finally {
+      setCambiandoTurno(false);
+    }
+  };
 
   return (
-    <nav className="bg-[#080808] border-b border-gray-800 px-4 sm:px-6 py-4 flex justify-between items-center sticky top-0 z-50">
+    <nav className="bg-[#080808] border-b border-gray-800 px-4 sm:px-6 py-4 flex flex-wrap justify-between items-center gap-3 sticky top-0 z-50">
       <div className="flex items-center gap-3">
         <Utensils className="text-orange-500 shrink-0" />
         <h1 className="text-lg sm:text-xl font-black uppercase tracking-tighter">
@@ -17,7 +46,7 @@ const Navbar = ({ tiendaAbierta = true, pedidosPorConfirmar = 0 }) => {
         </h1>
       </div>
 
-      <div className="flex items-center gap-3 sm:gap-6">
+      <div className="flex flex-wrap items-center gap-3 sm:gap-6">
         <NavLink to="/" className={({ isActive }) => (isActive ? active : inactive)}>
           <ShoppingCart size={18} />
           <span>VENTAS</span>
@@ -65,6 +94,43 @@ const Navbar = ({ tiendaAbierta = true, pedidosPorConfirmar = 0 }) => {
             title={tiendaAbierta ? 'Tienda web abierta' : 'Tienda web cerrada'}
           />
         </NavLink>
+
+        {/* SWITCH DE TURNO ACTIVO (MEDIODIA / NOCHE) */}
+        <div
+          className="flex items-center gap-1 bg-gray-900/90 p-1 rounded-xl border border-gray-800 shrink-0"
+          role="group"
+          aria-label="Turno activo"
+        >
+          <button
+            type="button"
+            disabled={cambiandoTurno}
+            onClick={() => handleToggleTurno('MEDIODIA')}
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg font-black text-[10px] uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50 ${
+              turnoActivo === 'MEDIODIA'
+                ? 'bg-amber-400 text-black shadow-sm'
+                : 'text-gray-400 hover:text-white'
+            }`}
+            title="Cambiar a turno Mediodía"
+          >
+            <Sun size={12} />
+            <span>Mediodía</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={cambiandoTurno}
+            onClick={() => handleToggleTurno('NOCHE')}
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg font-black text-[10px] uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50 ${
+              turnoActivo === 'NOCHE'
+                ? 'bg-indigo-400 text-black shadow-sm'
+                : 'text-gray-400 hover:text-white'
+            }`}
+            title="Cambiar a turno Noche"
+          >
+            <Moon size={12} />
+            <span>Noche</span>
+          </button>
+        </div>
       </div>
     </nav>
   );

@@ -11,6 +11,26 @@ const apiClient = axios.create({
   },
 });
 
+export const normalizarTurnoProducto = (turno) => {
+  const limpio = String(turno || 'AMBOS').trim().toUpperCase();
+  return ['AMBOS', 'MEDIODIA', 'NOCHE'].includes(limpio) ? limpio : 'AMBOS';
+};
+
+export const normalizarTurnoActivo = (turno) => {
+  const limpio = String(turno || 'NOCHE').trim().toUpperCase();
+  return ['MEDIODIA', 'NOCHE'].includes(limpio) ? limpio : 'NOCHE';
+};
+
+export const filtrarProductosPorTurno = (productos = [], turnoActivo = 'NOCHE') => {
+  const turnoNormalizado = normalizarTurnoActivo(turnoActivo);
+  const lista = Array.isArray(productos) ? productos : [];
+
+  return lista.filter((prod) => {
+    const t = normalizarTurnoProducto(prod?.turno);
+    return t === 'AMBOS' || t === turnoNormalizado;
+  });
+};
+
 export const getImagenUrl = (ruta) => {
   if (!ruta || typeof ruta !== 'string') return '';
   const limpia = ruta.trim();
@@ -22,6 +42,7 @@ export const getImagenUrl = (ruta) => {
 
 export const api = {
   // --- OBTENER PRODUCTOS (GET) ---
+  getMenus: () => apiClient.get('/menus'),
   getMilanesas: () => apiClient.get('/milanesas'),
   getHamburguesas: () => apiClient.get('/hamburguesas'),
   getLomitos: () => apiClient.get('/lomitos'),
@@ -64,15 +85,28 @@ export const api = {
   postDate: (fecha) => apiClient.post('/date', { fecha }),
   deleteDate: () => apiClient.delete('/date'),
 
-  // --- GESTIÓN DE CARTA (PRECIOS, FOTOS, ALTAS Y BAJAS) ---
+  // --- GESTIÓN DE CARTA (PRECIOS, FOTOS, TURNOS, ALTAS Y BAJAS) ---
   updatePrecio: (categoria, id, nuevoPrecio) =>
     apiClient.put(`/${categoria}/${id}`, { precio: nuevoPrecio }),
 
   updateProducto: (categoria, id, data) =>
-    apiClient.put(`/${categoria}/${id}`, data, { timeout: 20000 }),
+    apiClient.put(
+      `/${categoria}/${id}`,
+      Object.prototype.hasOwnProperty.call(data || {}, 'turno')
+        ? { ...data, turno: normalizarTurnoProducto(data.turno) }
+        : data,
+      { timeout: 20000 }
+    ),
 
   addProducto: (categoria, data) =>
-    apiClient.post(`/${categoria}`, data, { timeout: 20000 }),
+    apiClient.post(
+      `/${categoria}`,
+      {
+        ...data,
+        turno: normalizarTurnoProducto(data?.turno),
+      },
+      { timeout: 20000 }
+    ),
 
   deleteProducto: (categoria, id) =>
     apiClient.delete(`/${categoria}/${id}`),
@@ -102,7 +136,22 @@ export const api = {
   getConfigWeb: () => apiClient.get('/configuracion-web'),
 
   updateConfigWeb: (data) =>
-    apiClient.put('/configuracion-web', data),
+    apiClient.put(
+      '/configuracion-web',
+      Object.prototype.hasOwnProperty.call(data || {}, 'turno')
+        ? { ...data, turno: normalizarTurnoActivo(data.turno) }
+        : data
+    ),
+
+  setTurnoWeb: async (turno) => {
+    const turnoNormalizado = normalizarTurnoActivo(turno);
+    const res = await apiClient.get('/configuracion-web');
+    const actual = res?.data?.data ?? res?.data ?? {};
+    return apiClient.put('/configuracion-web', {
+      ...actual,
+      turno: turnoNormalizado,
+    });
+  },
 
   /**
    * Envía el reporte de cierre de caja por email

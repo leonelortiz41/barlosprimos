@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { BrowserRouter as Router, Routes, Route, useNavigate } from 'react-router-dom';
 import { StockProvider } from './context/StockContext';
-import { api } from './services/api';
+import { api, normalizarTurnoActivo } from './services/api';
 import Navbar from './components/NavBar';
 import PuntoVenta from './pages/PuntoVenta';
 import Cuaderno from './pages/Cuaderno';
@@ -53,6 +53,7 @@ const esPedidoWebPendiente = (pedido, setConfirmados) => {
 function AppContent() {
   const navigate = useNavigate();
   const [tiendaAbierta, setTiendaAbierta] = useState(true);
+  const [turno, setTurno] = useState('NOCHE');
   const [pedidosPorConfirmar, setPedidosPorConfirmar] = useState(0);
 
   const consultarPendientesWeb = useCallback(async () => {
@@ -67,24 +68,56 @@ function AppContent() {
     }
   }, []);
 
+  const consultarEstadoWeb = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_URL}/configuracion-web`);
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (typeof data?.tiendaAbierta === 'boolean') {
+        setTiendaAbierta(data.tiendaAbierta);
+      }
+      if (data?.turno) {
+        setTurno(normalizarTurnoActivo(data.turno));
+      }
+      return data;
+    } catch {
+      // Mantiene el valor actual si el endpoint aún no responde
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
     let activa = true;
-    const consultarEstadoWeb = async () => {
-      try {
-        const res = await fetch(`${API_URL}/configuracion-web`);
-        if (!res.ok || !activa) return;
-        const data = await res.json();
-        if (typeof data?.tiendaAbierta === 'boolean') {
-          setTiendaAbierta(data.tiendaAbierta);
-        }
-      } catch {
-        // Mantiene el valor por defecto si el endpoint aún no responde
-      }
+    const cargarInicial = async () => {
+      const data = await consultarEstadoWeb();
+      if (!activa || !data) return;
     };
-    consultarEstadoWeb();
+    cargarInicial();
     return () => {
       activa = false;
     };
+  }, [consultarEstadoWeb]);
+
+  const handleCambiarTurno = useCallback(async (nuevoTurno) => {
+    const turnoNormalizado = normalizarTurnoActivo(nuevoTurno);
+    await api.setTurnoWeb(turnoNormalizado);
+    setTurno(turnoNormalizado);
+    await consultarEstadoWeb();
+  }, [consultarEstadoWeb]);
+
+  const handleEstadoWebChange = useCallback((nuevoEstado) => {
+    if (typeof nuevoEstado === 'boolean') {
+      setTiendaAbierta(nuevoEstado);
+      return;
+    }
+    if (nuevoEstado && typeof nuevoEstado === 'object') {
+      if (typeof nuevoEstado.tiendaAbierta === 'boolean') {
+        setTiendaAbierta(nuevoEstado.tiendaAbierta);
+      }
+      if (nuevoEstado.turno) {
+        setTurno(normalizarTurnoActivo(nuevoEstado.turno));
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -127,18 +160,28 @@ function AppContent() {
       <Navbar
         tiendaAbierta={tiendaAbierta}
         pedidosPorConfirmar={pedidosPorConfirmar}
+        turno={turno}
+        onCambiarTurno={handleCambiarTurno}
       />
       <main className="p-4">
         <Routes>
-          <Route path="/" element={<PuntoVenta />} />
+          <Route path="/" element={<PuntoVenta turno={turno} />} />
           <Route
             path="/cuaderno"
-            element={<Cuaderno onPendientesChange={setPedidosPorConfirmar} />}
+            element={<Cuaderno onPendientesChange={setPedidosPorConfirmar} turno={turno} />}
           />
-          <Route path="/config" element={<Configuracion />} />
+          <Route
+            path="/config"
+            element={<Configuracion turno={turno} onCambiarTurno={handleCambiarTurno} />}
+          />
           <Route
             path="/config-web"
-            element={<ConfigAppWeb onEstadoWebChange={setTiendaAbierta} />}
+            element={
+              <ConfigAppWeb
+                turno={turno}
+                onEstadoWebChange={handleEstadoWebChange}
+              />
+            }
           />
         </Routes>
       </main>

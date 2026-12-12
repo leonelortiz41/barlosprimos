@@ -20,10 +20,22 @@ const AGREGADOS_RAPIDOS = [
   'CHEDDAR'
 ];
 
+const OPCIONES_TURNO = [
+  { value: 'AMBOS', label: 'Ambos turnos' },
+  { value: 'MEDIODIA', label: 'Solo mediodía' },
+  { value: 'NOCHE', label: 'Solo noche' }
+];
+
+const normalizarTurno = (turno) => {
+  const limpio = String(turno || 'AMBOS').trim().toUpperCase();
+  return ['AMBOS', 'MEDIODIA', 'NOCHE'].includes(limpio) ? limpio : 'AMBOS';
+};
+
 const ItemMenu = ({ producto, categoria, refresh }) => {
   const [editando, setEditando] = useState(false);
   const [nuevoNombre, setNuevoNombre] = useState(producto.nombre || '');
   const [nuevoPrecio, setNuevoPrecio] = useState(producto.precio ?? '');
+  const [nuevoTurno, setNuevoTurno] = useState(normalizarTurno(producto.turno));
   const [nuevaDescripcion, setNuevaDescripcion] = useState(producto.descripcion || '');
   const [imagenComprimida, setImagenComprimida] = useState(null);
   const [quitarImagen, setQuitarImagen] = useState(false);
@@ -35,10 +47,12 @@ const ItemMenu = ({ producto, categoria, refresh }) => {
   const inputArchivoRef = useRef(null);
 
   const urlImagenActual = getImagenUrl(producto.imagen);
+  const turnoActual = normalizarTurno(producto.turno);
 
   const abrirEdicion = () => {
     setNuevoNombre(producto.nombre || '');
     setNuevoPrecio(producto.precio ?? '');
+    setNuevoTurno(normalizarTurno(producto.turno));
     setNuevaDescripcion(producto.descripcion || '');
     setImagenComprimida(null);
     setQuitarImagen(false);
@@ -52,6 +66,7 @@ const ItemMenu = ({ producto, categoria, refresh }) => {
 
   const cancelarEdicion = () => {
     setEditando(false);
+    setNuevoTurno(normalizarTurno(producto.turno));
     setNuevaDescripcion(producto.descripcion || '');
     setImagenComprimida(null);
     setQuitarImagen(false);
@@ -119,6 +134,7 @@ const ItemMenu = ({ producto, categoria, refresh }) => {
 
     const nombreLimpio = String(nuevoNombre || '').trim().toUpperCase();
     const precioNumero = Number(nuevoPrecio);
+    const turnoLimpio = normalizarTurno(nuevoTurno);
     const descripcionLimpia = String(nuevaDescripcion || '').trim().toUpperCase();
 
     if (!nombreLimpio) {
@@ -135,6 +151,7 @@ const ItemMenu = ({ producto, categoria, refresh }) => {
       const payload = {
         nombre: nombreLimpio,
         precio: precioNumero,
+        turno: turnoLimpio,
         descripcion: descripcionLimpia
       };
 
@@ -183,6 +200,13 @@ const ItemMenu = ({ producto, categoria, refresh }) => {
     ? ''
     : urlImagenActual;
 
+  const badgeTurnoClase =
+    turnoActual === 'MEDIODIA'
+      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+      : turnoActual === 'NOCHE'
+      ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+      : 'bg-white/[0.05] text-gray-300 border-white/10';
+
   return (
     <div className="p-4 bg-gray-900/30 border border-gray-800 rounded-xl hover:border-gray-600 transition-all space-y-3">
       <div className="flex items-center justify-between gap-3">
@@ -200,9 +224,18 @@ const ItemMenu = ({ producto, categoria, refresh }) => {
           )}
 
           <div className="flex flex-col min-w-0">
-            <span className="text-white font-bold uppercase text-sm truncate">
-              {producto.nombre}
-            </span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-white font-bold uppercase text-sm truncate">
+                {producto.nombre}
+              </span>
+              {!editando && (
+                <span
+                  className={`text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded border shrink-0 ${badgeTurnoClase}`}
+                >
+                  {turnoActual}
+                </span>
+              )}
+            </div>
             {!editando && (
               <>
                 {producto.descripcion && (
@@ -227,7 +260,7 @@ const ItemMenu = ({ producto, categoria, refresh }) => {
               type="button"
               onClick={abrirEdicion}
               className="text-gray-400 hover:text-orange-400 transition-colors cursor-pointer"
-              title="Editar producto, descripción y foto"
+              title="Editar producto, turno, descripción y foto"
             >
               <Edit2 size={16} />
             </button>
@@ -266,7 +299,7 @@ const ItemMenu = ({ producto, categoria, refresh }) => {
 
       {editando && (
         <div className="pt-3 border-t border-gray-800/80 space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
             <div className="sm:col-span-2">
               <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">
                 Nombre
@@ -290,6 +323,23 @@ const ItemMenu = ({ producto, categoria, refresh }) => {
                 onChange={(e) => setNuevoPrecio(e.target.value)}
                 className="w-full bg-black border border-gray-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-bold text-white outline-none tabular-nums"
               />
+            </div>
+
+            <div>
+              <label className="text-[10px] font-black text-gray-400 uppercase tracking-wider block mb-1">
+                Turno
+              </label>
+              <select
+                value={nuevoTurno}
+                onChange={(e) => setNuevoTurno(e.target.value)}
+                className="w-full bg-black border border-gray-700 focus:border-orange-500 rounded-lg px-2.5 py-1.5 text-xs font-bold text-white uppercase outline-none cursor-pointer"
+              >
+                {OPCIONES_TURNO.map((op) => (
+                  <option key={op.value} value={op.value} className="bg-[#111318] text-white">
+                    {op.label.toUpperCase()}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
