@@ -284,10 +284,6 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
               <span>comision c/u:</span>
               <span>${formatoPesos(valorComisionBase)}</span>
             </div>
-            <div class="resumen-linea">
-              <span>importe pedidos:</span>
-              <span>${formatoPesos(cuenta.importePedidos)}</span>
-            </div>
             ${
               cuenta.pagosExtras > 0
                 ? `<div class="resumen-linea"><span>extras:</span><span>${formatoPesos(cuenta.pagosExtras)}</span></div>`
