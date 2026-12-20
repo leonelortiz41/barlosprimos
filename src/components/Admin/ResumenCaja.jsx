@@ -7,10 +7,87 @@ import {
   CircleDollarSign,
   Smartphone,
   History,
-  X
+  X,
+  Clock
 } from 'lucide-react';
 import BotonCierreCaja from './BotonCierreCaja';
 import { obtenerPedidosBorrados } from '../../services/historialBorrados';
+
+const parsearNumeroMonto = (raw) => {
+  const limpio = String(raw ?? '').replace(/\s+/g, '').trim();
+  if (!limpio) return 0;
+
+  let normalizado = limpio;
+  if (limpio.includes(',') && limpio.includes('.')) {
+    normalizado =
+      limpio.lastIndexOf(',') > limpio.lastIndexOf('.')
+        ? limpio.replace(/\./g, '').replace(',', '.')
+        : limpio.replace(/,/g, '');
+  } else if (limpio.includes(',')) {
+    const partes = limpio.split(',');
+    normalizado =
+      partes.length === 2 && partes[1].length <= 2
+        ? `${partes[0].replace(/\./g, '')}.${partes[1]}`
+        : limpio.replace(/,/g, '');
+  }
+
+  const n = parseFloat(normalizado);
+  return Number.isFinite(n) ? n : 0;
+};
+
+const parsearMontosPago = (pedido) => {
+  const importe = Math.max(0, parseFloat(pedido?.importe) || 0);
+  const raw = pedido?.pagado;
+  const esEntregado = Boolean(
+    pedido?.statu && String(pedido.statu).startsWith('ENTREGADO_')
+  );
+
+  // Si se quitó el pago (0, '', null, false), queda PENDIENTE aunque esté ENTREGADO_
+  if (!raw || raw === '0' || raw === 0 || raw === false) {
+    return { efectivo: 0, transferencia: 0, pendiente: importe };
+  }
+
+  if (raw === 'EFECTIVO' || raw === 1 || raw === '1' || raw === true) {
+    return { efectivo: importe, transferencia: 0, pendiente: 0 };
+  }
+
+  const texto = String(raw).trim().toUpperCase();
+
+  if (texto === 'PENDIENTE' || texto === 'SIN PAGAR') {
+    return { efectivo: 0, transferencia: 0, pendiente: importe };
+  }
+
+  if (texto === 'TRANSF') {
+    return { efectivo: 0, transferencia: importe, pendiente: 0 };
+  }
+
+  if (texto.startsWith('MIXTO') || texto.startsWith('PARCIAL')) {
+    const matchTransf = texto.match(/TRANSF\s+([\d.,]+)/);
+    const matchEfec = texto.match(/EFEC(?:TIVO)?\s+([\d.,]+)/);
+    const matchResta = texto.match(/RESTA\s+([\d.,]+)/);
+
+    const transferencia = matchTransf ? parsearNumeroMonto(matchTransf[1]) : 0;
+    let efectivo = matchEfec ? parsearNumeroMonto(matchEfec[1]) : 0;
+
+    let pendiente = 0;
+    if (texto.startsWith('PARCIAL')) {
+      const restaCalculada = matchResta
+        ? parsearNumeroMonto(matchResta[1])
+        : Math.max(0, importe - (efectivo + transferencia));
+
+      if (esEntregado) {
+        efectivo += restaCalculada;
+        pendiente = 0;
+      } else {
+        pendiente = restaCalculada;
+      }
+    }
+
+    return { efectivo, transferencia, pendiente };
+  }
+
+  return { efectivo: 0, transferencia: 0, pendiente: 0 };
+};
 
 const ResumenCaja = ({ pedidos = [], onBorrarTodo, tickBorrados = 0 }) => {
   const [mostrarMontos, setMostrarMontos] = useState(false);
@@ -30,19 +107,24 @@ const ResumenCaja = ({ pedidos = [], onBorrarTodo, tickBorrados = 0 }) => {
     setModalAbierto(true);
   };
 
-  const esPagado = (p) => p.pagado && p.pagado !== '0' && p.pagado !== 0;
-  const pedidosPagados = pedidos.filter(esPagado);
+  const totales = pedidos.reduce(
+    (acc, p) => {
+      const importe = parseFloat(p.importe) || 0;
+      const desglose = parsearMontosPago(p);
 
-  const totalBruto = pedidos.reduce((acc, p) => acc + (parseFloat(p.importe) || 0), 0);
+      acc.bruto += importe;
+      acc.efectivo += desglose.efectivo;
+      acc.transferencia += desglose.transferencia;
+      acc.pendiente += desglose.pendiente;
+      return acc;
+    },
+    { bruto: 0, efectivo: 0, transferencia: 0, pendiente: 0 }
+  );
 
-  const totalEfectivo = pedidosPagados
-    .filter((p) => p.pagado === 'EFECTIVO' || p.pagado === 1 || p.pagado === '1')
-    .reduce((acc, p) => acc + (parseFloat(p.importe) || 0), 0);
-
-  const totalTransf = pedidosPagados
-    .filter((p) => p.pagado === 'TRANSF')
-    .reduce((acc, p) => acc + (parseFloat(p.importe) || 0), 0);
-
+  const totalBruto = totales.bruto;
+  const totalEfectivo = totales.efectivo;
+  const totalTransf = totales.transferencia;
+  const totalPendiente = totales.pendiente;
   const totalBorrados = borrados.reduce((acc, b) => acc + (parseFloat(b.importe) || 0), 0);
   const totalPedidos = pedidos.length;
 
@@ -118,6 +200,18 @@ const ResumenCaja = ({ pedidos = [], onBorrarTodo, tickBorrados = 0 }) => {
               </span>
             </span>
           </div>
+
+          {totalPendiente > 0 && (
+            <div
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-300 whitespace-nowrap"
+              title="Saldo pendiente de cobro (pedidos sin pagar o parciales)"
+            >
+              <Clock size={12} className="shrink-0" />
+              <span className="text-[10px] font-black uppercase tabular-nums">
+                Por cobrar: {mostrarMontos ? `$${totalPendiente.toLocaleString('es-AR')}` : '••••'}
+              </span>
+            </div>
+          )}
 
           <button
             type="button"

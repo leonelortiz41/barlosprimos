@@ -144,16 +144,117 @@ const parsearItemsPedido = (pedidoData) => {
   return [];
 };
 
-const esPedidoPagado = (pagado) => {
-  return ['TRANSF', 'EFECTIVO', 1, '1', true].includes(pagado);
+const parsearNumeroPago = (raw) => {
+  const limpio = String(raw || '').replace(/,/g, '.').trim();
+  const n = parseFloat(limpio);
+  return Number.isFinite(n) ? n : 0;
 };
 
-const obtenerEtiquetaPagoCliente = (pagado) => {
-  if (pagado === 'TRANSF') return 'pagado (transf)';
-  if (pagado === 'EFECTIVO' || pagado === 1 || pagado === '1' || pagado === true) {
-    return 'pagado (efectivo)';
+const analizarPago = (pagado, importeTotal = 0) => {
+  const total = Math.max(0, parseFloat(importeTotal) || 0);
+  const raw = String(pagado ?? '').trim();
+  const upper = raw.toUpperCase();
+
+  if (!raw || raw === '0' || pagado === 0 || pagado === false) {
+    return {
+      tipo: 'PENDIENTE',
+      pagadoCompleto: false,
+      transf: 0,
+      efec: 0,
+      resta: total,
+      raw: ''
+    };
   }
-  return '';
+
+  if (upper === 'TRANSF') {
+    return {
+      tipo: 'TRANSF',
+      pagadoCompleto: true,
+      transf: total,
+      efec: 0,
+      resta: 0,
+      raw
+    };
+  }
+
+  if (upper === 'EFECTIVO' || raw === '1' || pagado === 1 || pagado === true) {
+    return {
+      tipo: 'EFECTIVO',
+      pagadoCompleto: true,
+      transf: 0,
+      efec: total,
+      resta: 0,
+      raw
+    };
+  }
+
+  const matchTransf = upper.match(/TRANSF\s+([\d.,]+)/);
+  const matchEfec = upper.match(/EFEC(?:TIVO)?\s+([\d.,]+)/);
+  const matchResta = upper.match(/RESTA\s+([\d.,]+)/);
+
+  const transf = matchTransf ? parsearNumeroPago(matchTransf[1]) : 0;
+  const efec = matchEfec ? parsearNumeroPago(matchEfec[1]) : 0;
+
+  if (upper.startsWith('PARCIAL')) {
+    const abonado = transf + efec;
+    const resta = matchResta
+      ? parsearNumeroPago(matchResta[1])
+      : Math.max(0, total - abonado);
+
+    return {
+      tipo: 'PARCIAL',
+      pagadoCompleto: resta <= 0.01,
+      transf,
+      efec,
+      resta,
+      raw
+    };
+  }
+
+  if (upper.startsWith('MIXTO')) {
+    return {
+      tipo: 'MIXTO',
+      pagadoCompleto: true,
+      transf,
+      efec,
+      resta: 0,
+      raw
+    };
+  }
+
+  return {
+    tipo: 'OTRO',
+    pagadoCompleto: true,
+    transf: 0,
+    efec: 0,
+    resta: 0,
+    raw
+  };
+};
+
+const esPedidoPagado = (pagado) => {
+  const info = analizarPago(pagado);
+  return info.tipo !== 'PENDIENTE' && info.pagadoCompleto;
+};
+
+const obtenerEtiquetaPagoCliente = (pagado, importeTotal = 0) => {
+  const info = analizarPago(pagado, importeTotal);
+  if (info.tipo === 'TRANSF') return 'pagado (transf)';
+  if (info.tipo === 'EFECTIVO') return 'pagado (efectivo)';
+  if (info.tipo === 'MIXTO') {
+    const partes = [];
+    if (info.transf > 0) partes.push(`transf $${Math.round(info.transf)}`);
+    if (info.efec > 0) partes.push(`efec $${Math.round(info.efec)}`);
+    return partes.length > 0 ? `mixto (${partes.join(' + ')})` : 'pagado (mixto)';
+  }
+  if (info.tipo === 'PARCIAL') {
+    const partes = [];
+    if (info.transf > 0) partes.push(`transf $${Math.round(info.transf)}`);
+    if (info.efec > 0) partes.push(`efec $${Math.round(info.efec)}`);
+    const base = partes.length > 0 ? partes.join(' + ') : 'parcial';
+    return `parcial (${base} · resta $${Math.round(info.resta)})`;
+  }
+  return info.raw ? info.raw.toLowerCase() : '';
 };
 
 const abrirYImprimirHtml = (html) => {
@@ -243,7 +344,9 @@ export const imprimirComanda = (pedidoData, tipo = 'COCINA') => {
         )
     ) || 0;
 
-  const etiquetaPago = esCliente ? obtenerEtiquetaPagoCliente(pedidoData.pagado) : '';
+  const etiquetaPago = esCliente
+    ? obtenerEtiquetaPagoCliente(pedidoData.pagado, totalCalculado)
+    : '';
 
   const filasProductos =
     itemsArray.length > 0
@@ -397,7 +500,13 @@ export const imprimirHojaRuta = (nombreRepartidor, pedidos = []) => {
   const listaPedidos = Array.isArray(pedidos) ? pedidos : [];
 
   const totalEfectivo = listaPedidos.reduce((acc, p) => {
-    return esPedidoPagado(p.pagado) ? acc : acc + (parseFloat(p.importe) || 0);
+    const importe = parseFloat(p.importe) || 0;
+    const info = analizarPago(p.pagado, importe);
+
+    if (info.tipo === 'PENDIENTE') return acc + importe;
+    if (info.tipo === 'PARCIAL') return acc + info.efec + info.resta;
+    if (info.tipo === 'MIXTO') return acc + info.efec;
+    return acc;
   }, 0);
 
   const contenido = `
@@ -428,9 +537,36 @@ export const imprimirHojaRuta = (nombreRepartidor, pedidos = []) => {
 
         ${listaPedidos
           .map((p) => {
-            const pagado = esPedidoPagado(p.pagado);
+            const importe = parseFloat(p.importe) || 0;
+            const infoPago = analizarPago(p.pagado, importe);
             const esPagoJusto = parseInt(p.pj, 10) === 1;
-            const metodo = p.pagado === 'TRANSF' ? 'ya pagó (transf)' : 'ya pagó (efec)';
+
+            let bloquePagoHtml = '';
+            if (infoPago.tipo === 'TRANSF') {
+              bloquePagoHtml = `<strong>*** ya pagó (transf) ***</strong>`;
+            } else if (infoPago.tipo === 'EFECTIVO') {
+              bloquePagoHtml = `<strong>*** ya pagó (efec) ***</strong>`;
+            } else if (infoPago.tipo === 'MIXTO') {
+              const partes = [];
+              if (infoPago.transf > 0) partes.push(`transf $${Math.round(infoPago.transf)}`);
+              if (infoPago.efec > 0) partes.push(`efec $${Math.round(infoPago.efec)}`);
+              bloquePagoHtml = `<strong>*** mixto (${escaparHtml(partes.join(' + '))}) ***</strong>`;
+            } else if (infoPago.tipo === 'PARCIAL') {
+              const partes = [];
+              if (infoPago.transf > 0) partes.push(`transf $${Math.round(infoPago.transf)}`);
+              if (infoPago.efec > 0) partes.push(`efec $${Math.round(infoPago.efec)}`);
+              const abonadoTxt = partes.length > 0 ? partes.join(' + ') : 'parcial';
+              bloquePagoHtml = `
+                <strong>(${escaparHtml(abonadoTxt)})</strong><br>
+                <strong><span style="font-size: 18px;">cobrar: $${Math.round(
+                  infoPago.resta
+                )} ${esPagoJusto ? '(pj)' : ''}</span></strong>
+              `;
+            } else {
+              bloquePagoHtml = `<strong><span style="font-size: 18px;">cobrar: $${Math.round(
+                importe
+              )} ${esPagoJusto ? '(pj)' : ''}</span></strong>`;
+            }
 
             let listaBebidas = [];
             const productos = parsearItemsPedido(p);
@@ -449,13 +585,7 @@ export const imprimirHojaRuta = (nombreRepartidor, pedidos = []) => {
             return `
               <div class="pedido">
                 <strong>${limpiarNombre(p.cliente)}</strong><br>
-                ${
-                  pagado
-                    ? `<strong>*** ${escaparHtml(metodo)} ***</strong>`
-                    : `<strong><span style="font-size: 18px;">cobrar: $${Math.round(
-                        parseFloat(p.importe) || 0
-                      )} ${esPagoJusto ? '(pj)' : ''}</span></strong>`
-                }
+                ${bloquePagoHtml}
 
                 ${
                   listaBebidas.length > 0

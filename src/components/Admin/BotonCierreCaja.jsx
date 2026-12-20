@@ -16,11 +16,89 @@ const escaparHtml = (valor) =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
+const parsearNumeroMonto = (raw) => {
+  const limpio = String(raw ?? '').replace(/\s+/g, '').trim();
+  if (!limpio) return 0;
+
+  let normalizado = limpio;
+  if (limpio.includes(',') && limpio.includes('.')) {
+    normalizado =
+      limpio.lastIndexOf(',') > limpio.lastIndexOf('.')
+        ? limpio.replace(/\./g, '').replace(',', '.')
+        : limpio.replace(/,/g, '');
+  } else if (limpio.includes(',')) {
+    const partes = limpio.split(',');
+    normalizado =
+      partes.length === 2 && partes[1].length <= 2
+        ? `${partes[0].replace(/\./g, '')}.${partes[1]}`
+        : limpio.replace(/,/g, '');
+  }
+
+  const n = parseFloat(normalizado);
+  return Number.isFinite(n) ? n : 0;
+};
+
+const parsearMontosPago = (pedido) => {
+  const importe = Math.max(0, parseFloat(pedido?.importe) || 0);
+  const raw = pedido?.pagado;
+  const esEntregado = Boolean(
+    pedido?.statu && String(pedido.statu).startsWith('ENTREGADO_')
+  );
+
+  if (!raw || raw === '0' || raw === 0 || raw === false) {
+    return { efectivo: 0, transferencia: 0, pendiente: importe };
+  }
+
+  if (raw === 'EFECTIVO' || raw === 1 || raw === '1' || raw === true) {
+    return { efectivo: importe, transferencia: 0, pendiente: 0 };
+  }
+
+  const texto = String(raw).trim().toUpperCase();
+
+  if (texto === 'PENDIENTE' || texto === 'SIN PAGAR') {
+    return { efectivo: 0, transferencia: 0, pendiente: importe };
+  }
+
+  if (texto === 'TRANSF') {
+    return { efectivo: 0, transferencia: importe, pendiente: 0 };
+  }
+
+  if (texto.startsWith('MIXTO') || texto.startsWith('PARCIAL')) {
+    const matchTransf = texto.match(/TRANSF\s+([\d.,]+)/);
+    const matchEfec = texto.match(/EFEC(?:TIVO)?\s+([\d.,]+)/);
+    const matchResta = texto.match(/RESTA\s+([\d.,]+)/);
+
+    const transferencia = matchTransf ? parsearNumeroMonto(matchTransf[1]) : 0;
+    let efectivo = matchEfec ? parsearNumeroMonto(matchEfec[1]) : 0;
+
+    let pendiente = 0;
+    if (texto.startsWith('PARCIAL')) {
+      const restaCalculada = matchResta
+        ? parsearNumeroMonto(matchResta[1])
+        : Math.max(0, importe - (efectivo + transferencia));
+
+      if (esEntregado) {
+        efectivo += restaCalculada;
+        pendiente = 0;
+      } else {
+        pendiente = restaCalculada;
+      }
+    }
+
+    return { efectivo, transferencia, pendiente };
+  }
+
+  return { efectivo: 0, transferencia: 0, pendiente: 0 };
+};
+
 const obtenerMedioPago = (p) => {
-  if (!p?.pagado || p.pagado === '0' || p.pagado === 0) return 'PENDIENTE';
-  if (p.pagado === 'TRANSF') return '[TRANSF]';
-  if (p.pagado === 'EFECTIVO' || p.pagado === 1 || p.pagado === '1') return 'EFECTIVO';
-  return String(p.pagado).toUpperCase();
+  const raw = p?.pagado;
+  if (!raw || raw === '0' || raw === 0) return 'PENDIENTE';
+  const texto = String(raw).trim().toUpperCase();
+  if (texto === 'PENDIENTE' || texto === 'SIN PAGAR') return 'PENDIENTE';
+  if (texto === 'TRANSF') return '[TRANSF]';
+  if (raw === 'EFECTIVO' || raw === 1 || raw === '1') return 'EFECTIVO';
+  return texto;
 };
 
 const ordenarPedidosAscendente = (lista = []) => {
@@ -75,13 +153,17 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
   }, [modalAbierto]);
 
   // 2. LÓGICA DE DINERO, TRANSFERENCIAS Y PENDIENTES
-  const esPagado = (p) => p.pagado && p.pagado !== '0' && p.pagado !== 0;
   const esEntregado = (p) => typeof p?.statu === 'string' && p.statu.startsWith('ENTREGADO_');
+
+  const tieneSaldoPendiente = (p) => {
+    const { pendiente } = parsearMontosPago(p);
+    return pendiente > 0.01;
+  };
 
   const pedidosConPendientes = useMemo(() => {
     return ordenarPedidosAscendente(pedidos)
       .map((p) => {
-        const faltaPago = !esPagado(p);
+        const faltaPago = tieneSaldoPendiente(p);
         const faltaEntrega = !esEntregado(p);
         if (!faltaPago && !faltaEntrega) return null;
 
@@ -97,19 +179,30 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
       .filter(Boolean);
   }, [pedidos]);
 
-  const pedidosPagados = pedidos.filter(esPagado);
-  const pedidosTransf = pedidos.filter((p) => p.pagado === 'TRANSF');
+  const totalesCaja = useMemo(() => {
+    return pedidos.reduce(
+      (acc, p) => {
+        const importe = parseFloat(p.importe) || 0;
+        const desglose = parsearMontosPago(p);
 
-  const montoEfectivo = pedidosPagados
-    .filter((p) => p.pagado === 'EFECTIVO' || p.pagado === 1 || p.pagado === '1')
-    .reduce((acc, p) => acc + (parseFloat(p.importe) || 0), 0);
+        acc.bruto += importe;
+        acc.efectivo += desglose.efectivo;
+        acc.transferencia += desglose.transferencia;
+        acc.pendiente += desglose.pendiente;
+        if (desglose.transferencia > 0) acc.cantTransf += 1;
+        return acc;
+      },
+      { bruto: 0, efectivo: 0, transferencia: 0, pendiente: 0, cantTransf: 0 }
+    );
+  }, [pedidos]);
 
-  const montoTransf = pedidosTransf
-    .reduce((acc, p) => acc + (parseFloat(p.importe) || 0), 0);
-
+  const montoEfectivo = totalesCaja.efectivo;
+  const montoTransf = totalesCaja.transferencia;
+  const cantTransf = totalesCaja.cantTransf;
   const totalCaja = montoEfectivo + montoTransf;
-  const totalImportesPedidos = pedidos.reduce((acc, p) => acc + (parseFloat(p.importe) || 0), 0);
-  const pendienteCobro = Math.max(0, totalImportesPedidos - totalCaja);
+  const totalImportesPedidos = totalesCaja.bruto;
+  const pendienteCobro = totalesCaja.pendiente;
+
   const totalAnuladoBorrados = pedidosBorrados.reduce(
     (acc, b) => acc + (parseFloat(b.importe) || 0),
     0
@@ -212,7 +305,7 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
 
   const imprimirCuentaRepartidor = (cuenta) => {
     if (!cuenta) return;
-    const ventana = window.open('', '_blank', );
+    const ventana = window.open('', '_blank');
     if (!ventana) {
       alert('Permití las ventanas emergentes en el navegador para imprimir el ticket.');
       return;
@@ -356,7 +449,7 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
         head: [['EFECTIVO', 'TRANSFERENCIAS', 'TOTAL CAJA', 'VENTA / PENDIENTE']],
         body: [[
           formatoPesos(montoEfectivo),
-          `${formatoPesos(montoTransf)} (${pedidosTransf.length})`,
+          `${formatoPesos(montoTransf)} (${cantTransf})`,
           formatoPesos(totalCaja),
           `${formatoPesos(totalImportesPedidos)} (${formatoPesos(pendienteCobro)})`
         ]],
@@ -393,7 +486,7 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
       if (filasPedidos.length > 0) {
         filasPedidos.push([
           'TOTAL',
-          `${pedidosAscendentes.length} pedidos (${pedidosTransf.length} TRANSF)`,
+          `${pedidosAscendentes.length} pedidos (${cantTransf} TRANSF)`,
           '',
           '',
           formatoPesos(totalImportesPedidos)
@@ -623,9 +716,10 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
           <p>CIERRE: ${fechaManual}</p>
           <hr>
           <p style="text-align:left;">Venta Total: ${formatoPesos(totalImportesPedidos)}</p>
+          <p style="text-align:left;">Por cobrar: ${formatoPesos(pendienteCobro)}</p>
           <hr>
           <p style="text-align:left;">EFECTIVO: ${formatoPesos(montoEfectivo)}</p>
-          <p style="text-align:left;">TRANSF (${pedidosTransf.length}): ${formatoPesos(montoTransf)}</p>
+          <p style="text-align:left;">TRANSF (${cantTransf}): ${formatoPesos(montoTransf)}</p>
           <p style="text-align:left;">BORRADOS (${pedidosBorrados.length}): ${formatoPesos(totalAnuladoBorrados)}</p>
           <div style="border:3px solid #000; font-size:20px; margin:10px 0; padding:5px;">
             TOTAL CAJA: ${formatoPesos(totalCaja)}
@@ -679,17 +773,17 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
       <button
         type="button"
         onClick={() => setModalAbierto(true)}
-        className="bg-orange-600 text-white px-5 py-2.5 rounded-2xl font-black text-[10px] hover:bg-orange-500 transition-all shadow-lg flex items-center gap-2 uppercase tracking-widest active:scale-95 shrink-0"
+        className="bg-orange-600 text-white px-5 py-2.5 rounded-2xl font-black text-[10px] hover:bg-orange-500 transition-all shadow-lg flex items-center gap-2 uppercase tracking-widest active:scale-95 shrink-0 cursor-pointer"
       >
         <Printer size={14} /> finalizar día
       </button>
 
       {modalAbierto && (
         <div className="fixed inset-0 bg-black/95 backdrop-blur-md z-[999] flex items-center justify-center p-4">
-          <div className="bg-[#0f1115] border border-white/10 w-full max-w-4xl rounded-[32px] overflow-hidden shadow-2xl font-black">
+          <div className="bg-[#0f1115] border border-white/10 w-full max-w-4xl max-h-[92vh] flex flex-col rounded-[32px] overflow-hidden shadow-2xl font-black">
 
             {/* CABECERA */}
-            <div className="px-7 py-5 border-b border-white/10 flex justify-between items-center">
+            <div className="px-7 py-5 border-b border-white/10 flex justify-between items-center shrink-0">
               <div>
                 <h3 className="text-white uppercase text-xs tracking-[0.2em]">
                   Cierre de Jornada · Bar Los Primos
@@ -699,14 +793,14 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
                 type="button"
                 onClick={() => setModalAbierto(false)}
                 disabled={bloqueado}
-                className="text-gray-500 hover:text-white disabled:opacity-50 p-1"
+                className="text-gray-500 hover:text-white disabled:opacity-50 p-1 cursor-pointer"
               >
                 <X size={22} />
               </button>
             </div>
 
-            {/* CUERPO EN 2 COLUMNAS PARA QUE ENTRE TODO SIN SCROLL */}
-            <div className="p-7 grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+            {/* CUERPO EN 2 COLUMNAS */}
+            <div className="p-7 grid grid-cols-1 md:grid-cols-2 gap-6 items-start overflow-y-auto">
 
               {/* COLUMNA IZQUIERDA: FECHA, RESUMEN Y TICKETS REPARTIDORES */}
               <div className="space-y-5">
@@ -722,12 +816,22 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
 
                 <div className="bg-white/[0.03] border border-white/10 rounded-2xl p-4 space-y-2.5">
                   <div className="flex justify-between">
-                    <span className="text-[10px] text-gray-500 uppercase">Comisión Repartos:</span>
-                    <span className="text-[10px] text-white uppercase">{formatoPesos(valorComisionBase)} c/prod.</span>
+                    <span className="text-[10px] text-gray-500 uppercase">Efectivo Caja:</span>
+                    <span className="text-[10px] text-emerald-400 uppercase">{formatoPesos(montoEfectivo)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-[10px] text-gray-500 uppercase">Transferencias ({pedidosTransf.length}):</span>
+                    <span className="text-[10px] text-gray-500 uppercase">Transferencias ({cantTransf}):</span>
                     <span className="text-[10px] text-blue-400 uppercase">{formatoPesos(montoTransf)}</span>
+                  </div>
+                  {pendienteCobro > 0 && (
+                    <div className="flex justify-between">
+                      <span className="text-[10px] text-gray-500 uppercase">Por cobrar:</span>
+                      <span className="text-[10px] text-amber-300 uppercase">{formatoPesos(pendienteCobro)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between">
+                    <span className="text-[10px] text-gray-500 uppercase">Comisión Repartos:</span>
+                    <span className="text-[10px] text-white uppercase">{formatoPesos(valorComisionBase)} c/prod.</span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-[10px] text-gray-500 uppercase">Pedidos Borrados ({pedidosBorrados.length}):</span>
@@ -767,7 +871,7 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
                             type="button"
                             onClick={() => imprimirCuentaRepartidor(cuenta)}
                             disabled={bloqueado}
-                            className="bg-orange-500 text-black px-3 py-2 rounded-xl text-[9px] font-black uppercase flex items-center gap-1 hover:bg-orange-400 transition-colors shrink-0 disabled:opacity-50"
+                            className="bg-orange-500 text-black px-3 py-2 rounded-xl text-[9px] font-black uppercase flex items-center gap-1 hover:bg-orange-400 transition-colors shrink-0 disabled:opacity-50 cursor-pointer"
                           >
                             <Printer size={12} /> Ticket
                           </button>
@@ -798,7 +902,7 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
                       Revisá antes de cerrar si faltó marcar pago, entrega o borrar alguno:
                     </p>
 
-                    <div className="space-y-1.5 pt-1">
+                    <div className="space-y-1.5 pt-1 max-h-48 overflow-y-auto">
                       {pedidosConPendientes.map((ped) => (
                         <div
                           key={ped.id ?? `${ped.cliente}-${ped.faltantesTexto}`}
@@ -827,7 +931,7 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
                     type="button"
                     onClick={imprimirTicketRapido}
                     disabled={bloqueado}
-                    className="bg-white text-black py-4 rounded-2xl font-black text-[10px] uppercase flex flex-col items-center gap-2 hover:bg-orange-500 transition-all disabled:opacity-50"
+                    className="bg-white text-black py-4 rounded-2xl font-black text-[10px] uppercase flex flex-col items-center gap-2 hover:bg-orange-500 transition-all disabled:opacity-50 cursor-pointer"
                   >
                     <Printer size={18} /> Ticket Rápido
                   </button>
@@ -835,9 +939,9 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
                     type="button"
                     onClick={descargarPDFReporte}
                     disabled={bloqueado}
-                    className="bg-blue-600 text-white py-4 rounded-2xl font-black text-[10px] uppercase flex flex-col items-center gap-2 hover:bg-blue-500 transition-all disabled:opacity-50"
+                    className="bg-orange-600 text-white py-4 rounded-2xl font-black text-[10px] uppercase flex flex-col items-center gap-2 hover:bg-orange-500 transition-all disabled:opacity-50 cursor-pointer"
                   >
-                    <FileDown size={18} /> {enviandoPDF ? 'Enviando...' : 'Reporte PDF'}
+                    <FileDown size={18} /> {enviandoPDF ? 'Enviando...' : 'PDF + Email'}
                   </button>
                 </div>
 
@@ -845,12 +949,11 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
                   type="button"
                   onClick={handleReiniciarDia}
                   disabled={bloqueado}
-                  className="w-full bg-red-600/15 text-red-400 py-4 rounded-2xl font-black text-[10px] uppercase flex items-center justify-center gap-3 border border-red-500/30 hover:bg-red-600 hover:text-white transition-all shadow-lg disabled:opacity-50"
+                  className="w-full bg-red-950/50 border border-red-500/35 text-red-300 py-3.5 rounded-2xl font-black text-[10px] uppercase flex items-center justify-center gap-2 hover:bg-red-600 hover:text-white transition-all disabled:opacity-50 cursor-pointer"
                 >
-                  <Trash2 size={16} /> {reiniciandoDia ? 'Reiniciando...' : 'Reiniciar Día'}
+                  <Trash2 size={15} /> {reiniciandoDia ? 'Reiniciando...' : 'Reiniciar día y borrar cuaderno'}
                 </button>
               </div>
-
             </div>
           </div>
         </div>

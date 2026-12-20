@@ -13,7 +13,8 @@ import {
     Smartphone,
     Edit3,
     X,
-    User
+    User,
+    ArrowLeftRight
 } from 'lucide-react';
 
 const parsearContenidoPedido = (pedido) => {
@@ -54,10 +55,73 @@ const limpiarNombreCliente = (rawCliente = '') => {
         .trim();
 };
 
+const redondearMonto = (num) => Math.round(num * 100) / 100;
+
+const parsearMontoSeguro = (raw) => {
+    const limpio = String(raw ?? '').replace(/\s+/g, '').trim();
+    if (!limpio) return 0;
+
+    let normalizado = limpio;
+    if (limpio.includes(',') && limpio.includes('.')) {
+        normalizado =
+            limpio.lastIndexOf(',') > limpio.lastIndexOf('.')
+                ? limpio.replace(/\./g, '').replace(',', '.')
+                : limpio.replace(/,/g, '');
+    } else if (limpio.includes(',')) {
+        const partes = limpio.split(',');
+        normalizado =
+            partes.length === 2 && partes[1].length <= 2
+                ? `${partes[0].replace(/\./g, '')}.${partes[1]}`
+                : limpio.replace(/,/g, '');
+    }
+
+    const n = parseFloat(normalizado);
+    return Number.isFinite(n) ? n : 0;
+};
+
+const resolverPagoAlEntregar = (pagado, importeTotal) => {
+    const total = Math.max(0, parseFloat(importeTotal) || 0);
+    if (!pagado || pagado === '0' || pagado === 0) {
+        return 'EFECTIVO';
+    }
+
+    const texto = String(pagado).trim().toUpperCase();
+    if (texto === 'PENDIENTE' || texto === 'SIN PAGAR') {
+        return 'PENDIENTE';
+    }
+    if (!texto.startsWith('PARCIAL')) {
+        return pagado;
+    }
+
+    const matchTransf = texto.match(/TRANSF\s+([\d.,]+)/);
+    const matchEfec = texto.match(/EFEC(?:TIVO)?\s+([\d.,]+)/);
+    const matchResta = texto.match(/RESTA\s+([\d.,]+)/);
+
+    const transf = matchTransf ? parsearMontoSeguro(matchTransf[1]) : 0;
+    const efecPrevio = matchEfec ? parsearMontoSeguro(matchEfec[1]) : 0;
+    const resta = matchResta
+        ? parsearMontoSeguro(matchResta[1])
+        : Math.max(0, total - (transf + efecPrevio));
+
+    const efecFinal = redondearMonto(efecPrevio + resta);
+    const transfFinal = redondearMonto(transf);
+
+    if (transfFinal > 0 && efecFinal > 0) {
+        return `MIXTO (TRANSF ${transfFinal} + EFEC ${efecFinal})`;
+    }
+    if (transfFinal > 0) {
+        return 'TRANSF';
+    }
+    return 'EFECTIVO';
+};
+
 const FilaPedido = ({ pedido, refreshData, repartidores = [] }) => {
     const navigate = useNavigate();
     const [mostrarOpcionesPago, setMostrarOpcionesPago] = useState(false);
     const [modalClienteAbierto, setModalClienteAbierto] = useState(false);
+    const [modalPagoMixtoAbierto, setModalPagoMixtoAbierto] = useState(false);
+    const [montoTransferencia, setMontoTransferencia] = useState('');
+    const [montoEfectivo, setMontoEfectivo] = useState('');
 
     const itemsParseados = useMemo(() => parsearContenidoPedido(pedido), [pedido]);
 
@@ -87,6 +151,69 @@ const FilaPedido = ({ pedido, refreshData, repartidores = [] }) => {
         const raw = String(pedido?.cliente || '').trim();
         return raw || nombreMostrar;
     }, [pedido?.cliente, nombreMostrar]);
+
+    const importeTotal = useMemo(
+        () => Math.max(0, parseFloat(pedido?.importe) || 0),
+        [pedido?.importe]
+    );
+
+    const transferenciaNum = useMemo(() => {
+        const val = parseFloat(montoTransferencia);
+        return Number.isFinite(val) && val >= 0 ? redondearMonto(val) : 0;
+    }, [montoTransferencia]);
+
+    const efectivoNum = useMemo(() => {
+        const val = parseFloat(montoEfectivo);
+        return Number.isFinite(val) && val >= 0 ? redondearMonto(val) : 0;
+    }, [montoEfectivo]);
+
+    const totalAbonadoMixto = redondearMonto(transferenciaNum + efectivoNum);
+    const restaPendienteMixto = redondearMonto(importeTotal - totalAbonadoMixto);
+    const haySaldoPendiente = restaPendienteMixto > 0.01;
+    const hayExceso = restaPendienteMixto < -0.01;
+
+    const abrirModalMixto = () => {
+        setMostrarOpcionesPago(false);
+        setMontoTransferencia('');
+        setMontoEfectivo('');
+        setModalPagoMixtoAbierto(true);
+    };
+
+    const confirmarPagoMixto = async (e) => {
+        e.preventDefault();
+
+        if (importeTotal <= 0) {
+            alert('El pedido no tiene un importe válido.');
+            return;
+        }
+        if (totalAbonadoMixto <= 0) {
+            alert('Ingresá al menos un monto en efectivo o transferencia.');
+            return;
+        }
+        if (hayExceso) {
+            alert(
+                `Lo ingresado ($${totalAbonadoMixto.toLocaleString()}) supera el total ($${importeTotal.toLocaleString()}).`
+            );
+            return;
+        }
+
+        const partes = [];
+        if (transferenciaNum > 0) partes.push(`TRANSF ${transferenciaNum}`);
+        if (efectivoNum > 0) partes.push(`EFEC ${efectivoNum}`);
+
+        const valorPagado = haySaldoPendiente
+            ? `PARCIAL (${partes.join(' + ')} · RESTA ${restaPendienteMixto})`
+            : partes.length === 2
+            ? `MIXTO (${partes.join(' + ')})`
+            : transferenciaNum > 0
+            ? 'TRANSF'
+            : 'EFECTIVO';
+
+        await actualizarEstado({ pagado: valorPagado });
+        setModalPagoMixtoAbierto(false);
+        setMontoTransferencia('');
+        setMontoEfectivo('');
+    };
 
     const irAEditarAlPOS = () => {
         if (itemsParseados.length === 0) {
@@ -160,7 +287,18 @@ const FilaPedido = ({ pedido, refreshData, repartidores = [] }) => {
     };
 
     const esEntregado = Boolean(pedido?.statu && String(pedido.statu).startsWith('ENTREGADO_'));
-    const esPagado = Boolean(pedido?.pagado && pedido.pagado !== '0' && pedido.pagado !== 0);
+    const pagadoStr = String(pedido?.pagado || '').trim().toUpperCase();
+    const esPendienteExplicito = pagadoStr === 'PENDIENTE' || pagadoStr === 'SIN PAGAR';
+    const esParcial = pagadoStr.startsWith('PARCIAL');
+    const esMixto = pagadoStr.startsWith('MIXTO');
+    const tieneRegistroPago = Boolean(
+        pedido?.pagado &&
+        pedido.pagado !== '0' &&
+        pedido.pagado !== 0 &&
+        !esPendienteExplicito
+    );
+    const esPagadoCompleto = tieneRegistroPago && !esParcial;
+
     const estaDesocupado = esEntregado;
     const valorSelectViaje = esEntregado
         ? String(pedido.statu).replace('ENTREGADO_', '')
@@ -169,9 +307,13 @@ const FilaPedido = ({ pedido, refreshData, repartidores = [] }) => {
     const etiquetaMedioPago =
         pedido?.pagado === 'TRANSF'
             ? 'transf'
+            : esParcial
+            ? 'parcial'
+            : esMixto
+            ? 'mixto'
             : pedido?.pagado === 'EFECTIVO' || pedido?.pagado === 1 || pedido?.pagado === '1'
             ? 'efec'
-            : esPagado
+            : tieneRegistroPago
             ? String(pedido.pagado).toLowerCase()
             : '';
 
@@ -181,7 +323,8 @@ const FilaPedido = ({ pedido, refreshData, repartidores = [] }) => {
                 className={`
                     hover:bg-gray-900/40 transition-all border-b border-gray-800/50
                     ${estaDesocupado ? 'opacity-60 bg-green-800/40' : 'opacity-100'}
-                    ${esPagado && !estaDesocupado ? 'bg-green-500/5' : ''}
+                    ${esPagadoCompleto && !estaDesocupado ? 'bg-green-500/5' : ''}
+                    ${esParcial && !estaDesocupado ? 'bg-amber-500/5' : ''}
                 `}
             >
                 <td className="p-3 text-[10px] font-black text-gray-600 w-12">
@@ -210,10 +353,18 @@ const FilaPedido = ({ pedido, refreshData, repartidores = [] }) => {
                             {nombreMostrar}
                         </div>
                     </button>
-                    {esPagado && !estaDesocupado && (
-                        <span className="text-[10px] bg-green-500 text-black px-1 rounded font-black italic mt-1 inline-block uppercase">
+                    {tieneRegistroPago && !estaDesocupado && (
+                        <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded font-black italic mt-1 inline-block uppercase ${
+                                esParcial
+                                    ? 'bg-amber-400 text-black'
+                                    : 'bg-green-500 text-black'
+                            }`}
+                        >
                             {pedido.pagado === 1 || pedido.pagado === '1'
                                 ? 'PAGADO'
+                                : esParcial || esMixto
+                                ? pedido.pagado
                                 : `PAGÓ ${pedido.pagado}`}
                         </span>
                     )}
@@ -240,7 +391,7 @@ const FilaPedido = ({ pedido, refreshData, repartidores = [] }) => {
                 </td>
 
                 <td className="p-3 font-black text-white text-sm text-center whitespace-nowrap">
-                    ${(parseFloat(pedido.importe) || 0).toLocaleString()}
+                    ${importeTotal.toLocaleString()}
                 </td>
 
                 <td className="p-3">
@@ -295,11 +446,13 @@ const FilaPedido = ({ pedido, refreshData, repartidores = [] }) => {
                         </button>
 
                         <div className="relative inline-flex items-center justify-center">
-                            {esPagado && etiquetaMedioPago && (
+                            {tieneRegistroPago && etiquetaMedioPago && (
                                 <span
                                     className={`absolute -top-3.5 left-1/2 -translate-x-1/2 text-[8px] font-black lowercase leading-none px-1 py-[1px] rounded tracking-tight pointer-events-none whitespace-nowrap z-10 ${
                                         pedido?.pagado === 'TRANSF'
                                             ? 'text-blue-300 bg-blue-950/90 border border-blue-500/40'
+                                            : esParcial || esMixto
+                                            ? 'text-amber-300 bg-amber-950/90 border border-amber-500/40'
                                             : 'text-emerald-300 bg-emerald-950/90 border border-emerald-500/40'
                                     }`}
                                 >
@@ -310,35 +463,52 @@ const FilaPedido = ({ pedido, refreshData, repartidores = [] }) => {
                             <button
                                 type="button"
                                 onClick={() =>
-                                    esPagado
-                                        ? actualizarEstado({ pagado: 0 })
+                                    tieneRegistroPago
+                                        ? actualizarEstado({
+                                              pagado: esEntregado ? 'PENDIENTE' : 0
+                                          })
                                         : setMostrarOpcionesPago((prev) => !prev)
                                 }
                                 className={`p-2 rounded-lg border transition-all ${
-                                    esPagado
+                                    esPagadoCompleto
                                         ? 'bg-green-600 border-green-400 text-white shadow-lg shadow-green-900/20'
+                                        : esParcial
+                                        ? 'bg-amber-500 border-amber-300 text-black'
+                                        : esEntregado && esPendienteExplicito
+                                        ? 'bg-red-950/60 border-red-500/50 text-red-300'
                                         : 'bg-gray-900 border-gray-800 text-gray-600'
                                 }`}
-                                title={esPagado ? 'Quitar marca de pagado' : 'Marcar como PAGADO'}
+                                title={
+                                    tieneRegistroPago
+                                        ? 'Quitar marca de pagado'
+                                        : 'Marcar como PAGADO o PARCIAL'
+                                }
                             >
                                 <CheckCircle2 size={14} />
                             </button>
 
                             {mostrarOpcionesPago && (
-                                <div className="absolute bottom-full mb-2 right-0 bg-gray-900 border border-gray-700 shadow-2xl rounded-xl p-1.5 flex gap-1 z-50 min-w-[160px]">
+                                <div className="absolute bottom-full mb-2 right-0 bg-gray-900 border border-gray-700 shadow-2xl rounded-xl p-1.5 flex gap-1 z-50 min-w-[245px]">
                                     <button
                                         type="button"
                                         onClick={() => actualizarEstado({ pagado: 'EFECTIVO' })}
-                                        className="flex-1 flex items-center justify-center gap-1.5 bg-black hover:bg-green-600 p-2 rounded-lg text-[11px] font-black text-white transition-all border border-gray-800"
+                                        className="flex-1 flex items-center justify-center gap-1 bg-black hover:bg-green-600 p-2 rounded-lg text-[10px] font-black text-white transition-all border border-gray-800 cursor-pointer"
                                     >
                                         <Wallet size={12} className="text-green-500" /> EFECTIVO
                                     </button>
                                     <button
                                         type="button"
                                         onClick={() => actualizarEstado({ pagado: 'TRANSF' })}
-                                        className="flex-1 flex items-center justify-center gap-1.5 bg-black hover:bg-blue-600 p-2 rounded-lg text-[11px] font-black text-white transition-all border border-gray-800"
+                                        className="flex-1 flex items-center justify-center gap-1 bg-black hover:bg-blue-600 p-2 rounded-lg text-[10px] font-black text-white transition-all border border-gray-800 cursor-pointer"
                                     >
                                         <Smartphone size={12} className="text-blue-400" /> TRANSF
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={abrirModalMixto}
+                                        className="flex-1 flex items-center justify-center gap-1 bg-black hover:bg-amber-500 hover:text-black p-2 rounded-lg text-[10px] font-black text-amber-300 transition-all border border-amber-500/30 cursor-pointer"
+                                    >
+                                        <ArrowLeftRight size={12} /> MIXTO
                                     </button>
                                 </div>
                             )}
@@ -355,7 +525,10 @@ const FilaPedido = ({ pedido, refreshData, repartidores = [] }) => {
                                 if (esEntregado) {
                                     actualizarEstado({ statu: nombreLimpio });
                                 } else {
-                                    const metodoPagoFinal = esPagado ? pedido.pagado : 'EFECTIVO';
+                                    const metodoPagoFinal = resolverPagoAlEntregar(
+                                        pedido.pagado,
+                                        importeTotal
+                                    );
                                     actualizarEstado({
                                         statu: `ENTREGADO_${nombreLimpio}`,
                                         pagado: metodoPagoFinal
@@ -367,7 +540,7 @@ const FilaPedido = ({ pedido, refreshData, repartidores = [] }) => {
                                     ? 'bg-orange-500 border-orange-400 text-black shadow-lg shadow-orange-900/40'
                                     : 'bg-gray-900 border-gray-800 text-gray-600 hover:text-orange-500'
                             }`}
-                            title="Marcar como ENTREGADO y PAGADO"
+                            title="Marcar como ENTREGADO y saldar resto en efectivo"
                         >
                             <Bike size={14} />
                         </button>
@@ -383,6 +556,124 @@ const FilaPedido = ({ pedido, refreshData, repartidores = [] }) => {
                     </div>
                 </td>
             </tr>
+
+            {modalPagoMixtoAbierto && (
+                <div
+                    className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+                    onClick={() => setModalPagoMixtoAbierto(false)}
+                >
+                    <form
+                        onSubmit={confirmarPagoMixto}
+                        className="bg-[#111318] border border-amber-500/40 rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4 text-left"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex items-center justify-between gap-2 border-b border-gray-800 pb-3">
+                            <div className="flex items-center gap-2">
+                                <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400">
+                                    <ArrowLeftRight size={16} />
+                                </div>
+                                <div>
+                                    <h3 className="text-xs font-black uppercase tracking-wider text-white">
+                                        Pago Mixto / Parcial · #{pedido.id}
+                                    </h3>
+                                    <p className="text-[11px] text-gray-400">
+                                        Total: ${importeTotal.toLocaleString()}
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setModalPagoMixtoAbierto(false)}
+                                className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                            >
+                                <X size={16} />
+                            </button>
+                        </div>
+
+                        <div className="space-y-3 text-xs">
+                            <div className="grid grid-cols-2 gap-2.5">
+                                <div>
+                                    <label className="block text-[10px] font-black uppercase text-emerald-300 mb-1">
+                                        Efectivo
+                                    </label>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        max={importeTotal}
+                                        step="any"
+                                        autoFocus
+                                        value={montoEfectivo}
+                                        onChange={(e) => setMontoEfectivo(e.target.value)}
+                                        placeholder="Opcional"
+                                        className="w-full bg-black border border-gray-700 focus:border-emerald-400 rounded-xl px-3 py-2 text-sm font-black text-white outline-none"
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-[10px] font-black uppercase text-blue-300 mb-1">
+                                        Transferencia
+                                    </label>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        max={importeTotal}
+                                        step="any"
+                                        value={montoTransferencia}
+                                        onChange={(e) => setMontoTransferencia(e.target.value)}
+                                        placeholder="Opcional"
+                                        className="w-full bg-black border border-gray-700 focus:border-blue-400 rounded-xl px-3 py-2 text-sm font-black text-white outline-none"
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="bg-black/60 border border-gray-800 rounded-xl p-3 space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-[11px] font-bold uppercase text-gray-400">
+                                        Abonado ahora
+                                    </span>
+                                    <span className="text-sm font-black text-emerald-400">
+                                        ${totalAbonadoMixto.toLocaleString()}
+                                    </span>
+                                </div>
+                                <div className="flex items-center justify-between">
+                                    <span className="text-[11px] font-bold uppercase text-gray-400">
+                                        Saldo pendiente
+                                    </span>
+                                    <span
+                                        className={`text-sm font-black ${
+                                            hayExceso
+                                                ? 'text-red-400'
+                                                : haySaldoPendiente
+                                                ? 'text-amber-400'
+                                                : 'text-gray-300'
+                                        }`}
+                                    >
+                                        {hayExceso
+                                            ? `Excede $${Math.abs(restaPendienteMixto).toLocaleString()}`
+                                            : `$${restaPendienteMixto.toLocaleString()}`}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="flex justify-end gap-2 pt-1">
+                            <button
+                                type="button"
+                                onClick={() => setModalPagoMixtoAbierto(false)}
+                                className="px-3.5 py-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-200 text-xs font-black uppercase cursor-pointer"
+                            >
+                                Cancelar
+                            </button>
+                            <button
+                                type="submit"
+                                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-black uppercase cursor-pointer"
+                            >
+                                {haySaldoPendiente ? 'Guardar parcial' : 'Confirmar pago'}
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            )}
 
             {modalClienteAbierto && (
                 <div
@@ -403,7 +694,7 @@ const FilaPedido = ({ pedido, refreshData, repartidores = [] }) => {
                                         Datos del Cliente · Pedido #{pedido.id}
                                     </h3>
                                     <p className="text-[11px] text-gray-400">
-                                        Monto: ${(parseFloat(pedido.importe) || 0).toLocaleString()}
+                                        Monto: ${importeTotal.toLocaleString()}
                                     </p>
                                 </div>
                             </div>
