@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Search, Utensils, ChevronRight, X } from 'lucide-react';
 import { getImagenUrl, filtrarProductosPorTurno, normalizarTurnoActivo } from '../../services/api.js';
 
@@ -12,8 +12,24 @@ const ListaProductos = ({
 }) => {
   const [categoriaActiva, setCategoriaActiva] = useState('');
   const [imagenesRotas, setImagenesRotas] = useState({});
+  const buscadorLocalRef = useRef(null);
+  const refBuscador = inputRef ?? buscadorLocalRef;
 
   const turnoActual = normalizarTurnoActivo(turno);
+
+  useEffect(() => {
+    const enfocarBuscador = () => {
+      const el = refBuscador?.current;
+      if (!el || typeof el.focus !== 'function') return;
+      el.focus({ preventScroll: true });
+      if (typeof el.select === 'function' && el.value) {
+        el.select();
+      }
+    };
+
+    const rafId = window.requestAnimationFrame(enfocarBuscador);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [refBuscador]);
 
   const productosPorTurno = useMemo(() => {
     const entradas = Object.entries(productos ?? {});
@@ -105,8 +121,9 @@ const ListaProductos = ({
               className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none"
             />
             <input
-              ref={inputRef}
+              ref={refBuscador}
               type="text"
+              autoFocus
               placeholder="BUSCAR COMIDA..."
               value={filtro}
               onChange={(e) => setFiltro(e.target.value.toUpperCase())}
@@ -118,7 +135,7 @@ const ListaProductos = ({
                 type="button"
                 onClick={() => {
                   setFiltro('');
-                  inputRef?.current?.focus();
+                  refBuscador?.current?.focus();
                 }}
                 className="absolute right-2 p-1 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                 title="Limpiar búsqueda"
@@ -179,7 +196,7 @@ const ListaProductos = ({
               type="button"
               onClick={() => {
                 setFiltro('');
-                inputRef?.current?.focus();
+                refBuscador?.current?.focus();
               }}
               className="px-3 py-1.5 rounded-xl bg-gray-900 hover:bg-gray-800 border border-gray-700 text-[10px] font-black uppercase text-green-400 cursor-pointer"
             >

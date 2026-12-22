@@ -1,8 +1,14 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Search, RefreshCw, X } from 'lucide-react';
 
-const HeaderAdmin = ({ filtro, setFiltro, fetchPedidos, loading = false }) => {
-  const limpiarFiltro = () => setFiltro('');
+const HeaderAdmin = ({ filtro, setFiltro, fetchPedidos, loading = false, inputRef }) => {
+  const inputInternoRef = useRef(null);
+  const refInput = inputRef ?? inputInternoRef;
+
+  const limpiarFiltro = () => {
+    setFiltro('');
+    refInput.current?.focus?.({ preventScroll: true });
+  };
 
   return (
     <div className="flex items-center gap-2 mt-3 w-full">
@@ -12,6 +18,7 @@ const HeaderAdmin = ({ filtro, setFiltro, fetchPedidos, loading = false }) => {
           size={12}
         />
         <input
+          ref={refInput}
           type="text"
           placeholder="BUSCAR CLIENTE O #ID..."
           aria-label="Buscar cliente o ID"

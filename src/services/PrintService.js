@@ -257,6 +257,14 @@ const obtenerEtiquetaPagoCliente = (pagado, importeTotal = 0) => {
   return info.raw ? info.raw.toLowerCase() : '';
 };
 
+const calcularSugerenciaVuelto = (montoCobrar, billeteBase = 10000) => {
+  const monto = Math.max(0, Math.round(Number(montoCobrar) || 0));
+  if (monto <= 0) return 0;
+  const paso = billeteBase === 20000 ? 20000 : 10000;
+  const techo = monto <= paso ? paso : Math.ceil(monto / paso) * paso;
+  return Math.max(0, techo - monto);
+};
+
 const abrirYImprimirHtml = (html) => {
   const ancho = window.screen?.availWidth || 1280;
   const alto = window.screen?.availHeight || 800;
@@ -496,18 +504,101 @@ export const imprimirComanda = (pedidoData, tipo = 'COCINA') => {
 };
 
 // --- 2. FUNCIÓN PARA HOJA DE RUTA (REPARTIDOR) ---
-export const imprimirHojaRuta = (nombreRepartidor, pedidos = []) => {
+export const imprimirHojaRuta = (nombreRepartidor, pedidos = [], opciones = {}) => {
   const listaPedidos = Array.isArray(pedidos) ? pedidos : [];
+  const billeteBase = Number(opciones.billeteBase) || 10000;
 
-  const totalEfectivo = listaPedidos.reduce((acc, p) => {
-    const importe = parseFloat(p.importe) || 0;
-    const info = analizarPago(p.pagado, importe);
+  let totalCobranzaEfectivo = 0;
+  let totalFondoVuelto = 0;
 
-    if (info.tipo === 'PENDIENTE') return acc + importe;
-    if (info.tipo === 'PARCIAL') return acc + info.efec + info.resta;
-    if (info.tipo === 'MIXTO') return acc + info.efec;
-    return acc;
-  }, 0);
+  const bloquesPedidosHtml = listaPedidos
+    .map((p) => {
+      const importe = parseFloat(p.importe) || 0;
+      const infoPago = analizarPago(p.pagado, importe);
+      const esPagoJusto = parseInt(p.pj, 10) === 1;
+
+      let montoACobrar = 0;
+      let bloquePagoHtml = '';
+
+      if (infoPago.tipo === 'TRANSF' || infoPago.tipo === 'EFECTIVO') {
+        bloquePagoHtml = `<strong>*** ya pagó ***</strong>`;
+      } else if (infoPago.tipo === 'MIXTO') {
+        montoACobrar = infoPago.efec;
+        bloquePagoHtml =
+          montoACobrar > 0
+            ? `<strong><span style="font-size: 18px;">cobrar: $${Math.round(montoACobrar)}</span></strong>`
+            : `<strong>*** ya pagó ***</strong>`;
+      } else if (infoPago.tipo === 'PARCIAL') {
+        montoACobrar = infoPago.resta;
+        bloquePagoHtml =
+          montoACobrar > 0
+            ? `<strong><span style="font-size: 18px;">cobrar: $${Math.round(
+                montoACobrar
+              )} ${esPagoJusto ? '(pj)' : ''}</span></strong>`
+            : `<strong>*** ya pagó ***</strong>`;
+      } else {
+        montoACobrar = importe;
+        bloquePagoHtml = `<strong><span style="font-size: 18px;">cobrar: $${Math.round(
+          montoACobrar
+        )} ${esPagoJusto ? '(pj)' : ''}</span></strong>`;
+      }
+
+      const vueltoExplicito = p.vuelto ?? p.cambio;
+      const vueltoPedido =
+        !esPagoJusto && montoACobrar > 0
+          ? vueltoExplicito !== undefined && vueltoExplicito !== null && vueltoExplicito !== ''
+            ? Math.max(0, parseFloat(vueltoExplicito) || 0)
+            : calcularSugerenciaVuelto(montoACobrar, billeteBase)
+          : 0;
+
+      totalCobranzaEfectivo += montoACobrar;
+      totalFondoVuelto += vueltoPedido;
+
+      let listaBebidas = [];
+      const productos = parsearItemsPedido(p);
+
+      if (productos.length > 0) {
+        listaBebidas = productos.filter((item) => {
+          const clase = String(item.hidden_clase ?? item.clase ?? '').toLowerCase();
+          return clase === 'bebidas';
+        });
+      } else if (typeof p.detalle === 'string' && p.detalle.toUpperCase().includes('BEBIDA')) {
+        listaBebidas = [
+          { cantidad: '', hidden_nombre: 'revisar bebidas (error de lectura)' }
+        ];
+      }
+
+      return `
+        <div class="pedido">
+          <strong>${limpiarNombre(p.cliente)}</strong><br>
+          ${bloquePagoHtml}
+          ${
+            vueltoPedido > 0
+              ? `<div style="font-size: 14px; margin-top: 2px;">vuelto: $${Math.round(vueltoPedido)}</div>`
+              : ''
+          }
+          ${
+            listaBebidas.length > 0
+              ? `
+            <div class="aviso-bebida">
+              <strong class="alerta-titulo">⚠️ lleva bebida ⚠️</strong>
+              ${listaBebidas
+                .map((b) => {
+                  const cantTexto = b.cantidad ? `${escaparHtml(b.cantidad)}x ` : '';
+                  const nomBebida = limpiarNombre(b.hidden_nombre ?? b.nombre);
+                  return `<div class="bebida-item">${cantTexto}${nomBebida}</div>`;
+                })
+                .join('')}
+            </div>
+          `
+              : ''
+          }
+        </div>
+      `;
+    })
+    .join('');
+
+  const totalARendir = totalCobranzaEfectivo + totalFondoVuelto;
 
   const contenido = `
     <html>
@@ -534,87 +625,15 @@ export const imprimirHojaRuta = (nombreRepartidor, pedidos = []) => {
       </head>
       <body>
         <div class="header"><strong>${limpiarNombre(nombreRepartidor)}</strong></div>
-
-        ${listaPedidos
-          .map((p) => {
-            const importe = parseFloat(p.importe) || 0;
-            const infoPago = analizarPago(p.pagado, importe);
-            const esPagoJusto = parseInt(p.pj, 10) === 1;
-
-            let bloquePagoHtml = '';
-            if (infoPago.tipo === 'TRANSF') {
-              bloquePagoHtml = `<strong>*** ya pagó (transf) ***</strong>`;
-            } else if (infoPago.tipo === 'EFECTIVO') {
-              bloquePagoHtml = `<strong>*** ya pagó (efec) ***</strong>`;
-            } else if (infoPago.tipo === 'MIXTO') {
-              const partes = [];
-              if (infoPago.transf > 0) partes.push(`transf $${Math.round(infoPago.transf)}`);
-              if (infoPago.efec > 0) partes.push(`efec $${Math.round(infoPago.efec)}`);
-              bloquePagoHtml = `<strong>*** mixto (${escaparHtml(partes.join(' + '))}) ***</strong>`;
-            } else if (infoPago.tipo === 'PARCIAL') {
-              const partes = [];
-              if (infoPago.transf > 0) partes.push(`transf $${Math.round(infoPago.transf)}`);
-              if (infoPago.efec > 0) partes.push(`efec $${Math.round(infoPago.efec)}`);
-              const abonadoTxt = partes.length > 0 ? partes.join(' + ') : 'parcial';
-              bloquePagoHtml = `
-                <strong>(${escaparHtml(abonadoTxt)})</strong><br>
-                <strong><span style="font-size: 18px;">cobrar: $${Math.round(
-                  infoPago.resta
-                )} ${esPagoJusto ? '(pj)' : ''}</span></strong>
-              `;
-            } else {
-              bloquePagoHtml = `<strong><span style="font-size: 18px;">cobrar: $${Math.round(
-                importe
-              )} ${esPagoJusto ? '(pj)' : ''}</span></strong>`;
-            }
-
-            let listaBebidas = [];
-            const productos = parsearItemsPedido(p);
-
-            if (productos.length > 0) {
-              listaBebidas = productos.filter((item) => {
-                const clase = String(item.hidden_clase ?? item.clase ?? '').toLowerCase();
-                return clase === 'bebidas';
-              });
-            } else if (typeof p.detalle === 'string' && p.detalle.toUpperCase().includes('BEBIDA')) {
-              listaBebidas = [
-                { cantidad: '', hidden_nombre: 'revisar bebidas (error de lectura)' }
-              ];
-            }
-
-            return `
-              <div class="pedido">
-                <strong>${limpiarNombre(p.cliente)}</strong><br>
-                ${bloquePagoHtml}
-
-                ${
-                  listaBebidas.length > 0
-                    ? `
-                  <div class="aviso-bebida">
-                    <strong class="alerta-titulo">⚠️ lleva bebida ⚠️</strong>
-                    ${listaBebidas
-                      .map((b) => {
-                        const cantTexto = b.cantidad ? `${escaparHtml(b.cantidad)}x ` : '';
-                        const nomBebida = limpiarNombre(b.hidden_nombre ?? b.nombre);
-                        return `<div class="bebida-item">${cantTexto}${nomBebida}</div>`;
-                      })
-                      .join('')}
-                  </div>
-                `
-                    : ''
-                }
-              </div>
-            `;
-          })
-          .join('')}
+        ${bloquesPedidosHtml}
 
         <div style="text-align: right; margin-top: 10px; border: 2px solid #000; padding: 5px;">
-          <small>total efectivo a entregar:</small><br>
-          <span style="font-size: 22px;">$${Math.round(totalEfectivo)}</span>
+          <small>vuelto dado: $${Math.round(totalFondoVuelto)}</small><br>
+          <small>total a rendir:</small><br>
+          <span style="font-size: 22px;">$${Math.round(totalARendir)}</span>
         </div>
 
         <div class="corte-final">- - - - - - - - - - - -</div>
-
         ${SCRIPT_IMPRESION}
       </body>
     </html>

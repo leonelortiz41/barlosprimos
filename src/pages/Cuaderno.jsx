@@ -250,7 +250,22 @@ const Cuaderno = ({ onPendientesChange = () => { } }) => {
   const [confirmandoId, setConfirmandoId] = useState(null);
   const [confirmandoTodos, setConfirmandoTodos] = useState(false);
   const idsConocidosRef = useRef(null);
+  const buscadorRef = useRef(null);
   useRespaldoVivo(pedidos);
+
+  useEffect(() => {
+    const enfocarBuscador = () => {
+      const el = buscadorRef.current;
+      if (!el || typeof el.focus !== 'function') return;
+      el.focus({ preventScroll: true });
+      if (typeof el.select === 'function' && el.value) {
+        el.select();
+      }
+    };
+
+    const rafId = window.requestAnimationFrame(enfocarBuscador);
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
 
   const fetchData = useCallback(async ({ silencioso = false } = {}) => {
     if (!silencioso) {
@@ -522,6 +537,7 @@ const Cuaderno = ({ onPendientesChange = () => { } }) => {
               </h1>
             </div>
             <HeaderAdmin
+              inputRef={buscadorRef}
               filtro={filtro}
               setFiltro={setFiltro}
               fetchPedidos={() => fetchData({ silencioso: false })}

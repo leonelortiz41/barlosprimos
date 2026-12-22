@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  X, Printer, FileDown, Trash2, Calendar, Bike, AlertTriangle
+  X, Printer, FileDown, Trash2, Calendar, Bike, AlertTriangle, Coins
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -15,6 +15,38 @@ const escaparHtml = (valor) =>
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+
+const obtenerTurnoActual = (fechaIso = '') => {
+  const ahora = new Date();
+  const hoyIso = ahora.toISOString().split('T')[0];
+
+  if (fechaIso && fechaIso !== hoyIso) {
+    return 'MEDIO DIA';
+  }
+  return ahora.getHours() < 16 ? 'MEDIO DIA' : 'NOCHE';
+};
+
+const claveSencilloStorage = (fecha, turno) =>
+  `bar_los_primos_sencillo_inicial_${fecha}_${turno.replace(/\s+/g, '_')}`;
+
+const leerSencilloGuardado = (fecha, turno) => {
+  try {
+    const raw = localStorage.getItem(claveSencilloStorage(fecha, turno));
+    const n = parseFloat(raw ?? '0');
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+};
+
+const guardarSencillo = (fecha, turno, valor) => {
+  try {
+    const n = Math.max(0, parseFloat(valor) || 0);
+    localStorage.setItem(claveSencilloStorage(fecha, turno), String(n));
+  } catch {
+    // Ignorar si localStorage no está disponible
+  }
+};
 
 const parsearNumeroMonto = (raw) => {
   const limpio = String(raw ?? '').replace(/\s+/g, '').trim();
@@ -126,12 +158,30 @@ const ordenarBorradosAscendente = (lista = []) => {
 };
 
 const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
+  const hoyInicial = new Date().toISOString().split('T')[0];
   const [modalAbierto, setModalAbierto] = useState(false);
-  const [fechaManual, setFechaManual] = useState(new Date().toISOString().split('T')[0]);
+  const [fechaManual, setFechaManual] = useState(hoyInicial);
+  const [observaciones, setObservaciones] = useState('');
+  const [sencilloInicial, setSencilloInicial] = useState(() =>
+    leerSencilloGuardado(hoyInicial, obtenerTurnoActual(hoyInicial))
+  );
   const [valorComisionBase, setValorComisionBase] = useState(0);
   const [enviandoPDF, setEnviandoPDF] = useState(false);
   const [reiniciandoDia, setReiniciandoDia] = useState(false);
   const [pedidosBorrados, setPedidosBorrados] = useState([]);
+
+  const turno = useMemo(() => obtenerTurnoActual(fechaManual), [fechaManual]);
+
+  useEffect(() => {
+    setSencilloInicial(leerSencilloGuardado(fechaManual, turno));
+  }, [fechaManual, turno]);
+
+  const handleCambioSencillo = (e) => {
+    const limpio = String(e.target.value ?? '').replace(/[^\d.]/g, '');
+    const numero = limpio === '' ? 0 : Math.max(0, parseFloat(limpio) || 0);
+    setSencilloInicial(numero);
+    guardarSencillo(fechaManual, turno, numero);
+  };
 
   // 1. CARGAR COMISIÓN DE REPARTIDORES DESDE DB Y BORRADOS LOCALES
   useEffect(() => {
@@ -199,14 +249,9 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
   const montoEfectivo = totalesCaja.efectivo;
   const montoTransf = totalesCaja.transferencia;
   const cantTransf = totalesCaja.cantTransf;
-  const totalCaja = montoEfectivo + montoTransf;
   const totalImportesPedidos = totalesCaja.bruto;
   const pendienteCobro = totalesCaja.pendiente;
-
-  const totalAnuladoBorrados = pedidosBorrados.reduce(
-    (acc, b) => acc + (parseFloat(b.importe) || 0),
-    0
-  );
+  const efectivoEsperadoEnCaja = (parseFloat(sencilloInicial) || 0) + montoEfectivo;
 
   const parsearDetalle = (detalleRaw) => {
     if (!detalleRaw) return [];
@@ -361,7 +406,7 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
             <div style="font-size: 16px;">bar los primos</div>
             <div style="font-size: 11px; margin-top: 2px;">cuenta repartidor</div>
             <div style="font-size: 14px; margin-top: 4px;">${escaparHtml(cuenta.repartidor)}</div>
-            <div style="font-size: 10px; margin-top: 2px;">fecha: ${escaparHtml(fechaManual)}</div>
+            <div style="font-size: 10px; margin-top: 2px;">fecha: ${escaparHtml(fechaManual)} · turno ${escaparHtml(turno)}</div>
           </div>
 
           <div>
@@ -439,23 +484,26 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
       doc.setFont(undefined, 'normal');
       doc.setTextColor(240, 240, 240);
       doc.text(`Fecha: ${fechaManual}`, 14, 26);
-      doc.text(`Comisión prod.: ${formatoPesos(valorComisionBase)}`, 74, 26);
-      doc.text(`Pedidos: ${pedidosAscendentes.length}`, 154, 26);
+      doc.text(`Turno: ${turno}`, 56, 26);
+      doc.text(`Sencillo inicial: ${formatoPesos(sencilloInicial)}`, 96, 26);
+      doc.text(`Pedidos: ${pedidosAscendentes.length}`, 166, 26);
 
       doc.setTextColor(0, 0, 0);
 
       autoTable(doc, {
         startY: 42,
-        head: [['EFECTIVO', 'TRANSFERENCIAS', 'TOTAL CAJA', 'VENTA / PENDIENTE']],
+        head: [['SENCILLO INICIAL', 'EFECTIVO VENTAS', 'EFEC. EN CAJA', 'TRANSFERENCIAS', 'PENDIENTE', 'VENTA TOTAL']],
         body: [[
+          formatoPesos(sencilloInicial),
           formatoPesos(montoEfectivo),
+          formatoPesos(efectivoEsperadoEnCaja),
           `${formatoPesos(montoTransf)} (${cantTransf})`,
-          formatoPesos(totalCaja),
-          `${formatoPesos(totalImportesPedidos)} (${formatoPesos(pendienteCobro)})`
+          formatoPesos(pendienteCobro),
+          formatoPesos(totalImportesPedidos)
         ]],
         theme: 'grid',
-        headStyles: { fillColor: [30, 30, 30], textColor: [255, 255, 255], fontSize: 9, halign: 'center' },
-        bodyStyles: { fontSize: 10.5, fontStyle: 'bold', textColor: [0, 0, 0], halign: 'center' }
+        headStyles: { fillColor: [30, 30, 30], textColor: [255, 255, 255], fontSize: 8, halign: 'center' },
+        bodyStyles: { fontSize: 9.5, fontStyle: 'bold', textColor: [0, 0, 0], halign: 'center' }
       });
 
       let yActual = doc.lastAutoTable.finalY + 12;
@@ -671,6 +719,15 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
         }
       });
 
+      if (observaciones.trim()) {
+        yActual = doc.lastAutoTable.finalY + 12;
+        doc.setFontSize(10.5);
+        doc.setFont(undefined, 'bold');
+        doc.text('OBSERVACIONES:', 14, yActual);
+        doc.setFont(undefined, 'normal');
+        doc.text(observaciones.trim(), 14, yActual + 6, { maxWidth: pageWidth - 28 });
+      }
+
       const totalPages = doc.internal.getNumberOfPages();
       for (let i = 1; i <= totalPages; i++) {
         doc.setPage(i);
@@ -678,19 +735,23 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
         doc.setFont(undefined, 'normal');
         doc.setTextColor(60, 60, 60);
         doc.text(
-          `Bar Los Primos • Cierre ${fechaManual} • Página ${i} de ${totalPages}`,
+          `Bar Los Primos • Cierre ${fechaManual} • Turno ${turno} • Página ${i} de ${totalPages}`,
           14,
           pageHeight - 8
         );
       }
 
-      doc.save(`CIERRE_PRIMOS_${fechaManual}.pdf`);
+      const sufijoTurno = turno.replace(/\s+/g, '_');
+      doc.save(`CIERRE_PRIMOS_${fechaManual}_${sufijoTurno}.pdf`);
 
       const pdfBase64 = doc.output('datauristring').split(',')[1];
       try {
         await api.enviarReporteEmail({
           pdfBase64,
-          fecha: fechaManual
+          fecha: fechaManual,
+          turno,
+          sencilloInicial,
+          observaciones: observaciones.trim()
         });
         alert('✅ Reporte enviado al dueño por email con éxito.');
       } catch (err) {
@@ -702,29 +763,96 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
     }
   };
 
-  // 4. IMPRESIÓN RÁPIDA DE TICKET
+  // 4. IMPRESIÓN RÁPIDA DE TICKET (FORMATO SUMA/RESTA, SIN BORRADOS)
   const imprimirTicketRapido = () => {
     if (!confirmarSiHayPendientes('imprimir el Ticket Rápido')) return;
 
     const ventana = window.open('', '_blank');
     if (!ventana) return;
 
+    const totalCobrado = Math.max(0, totalImportesPedidos - pendienteCobro);
+    const obsHtml = observaciones.trim()
+      ? `<hr style="border:none;border-top:1px dashed #000;margin:8px 0;"><div style="text-align:left;font-size:11px;word-break:break-word;">OBSERVACIONES: ${escaparHtml(observaciones.trim())}</div>`
+      : '';
+
     ventana.document.write(`
       <html>
-        <body style="font-family:monospace; text-align:center; font-weight:900; text-transform:uppercase; padding:10px 10px 42px 10px;">
-          <h3>BAR LOS PRIMOS</h3>
-          <p>CIERRE: ${fechaManual}</p>
-          <hr>
-          <p style="text-align:left;">Venta Total: ${formatoPesos(totalImportesPedidos)}</p>
-          <p style="text-align:left;">Por cobrar: ${formatoPesos(pendienteCobro)}</p>
-          <hr>
-          <p style="text-align:left;">EFECTIVO: ${formatoPesos(montoEfectivo)}</p>
-          <p style="text-align:left;">TRANSF (${cantTransf}): ${formatoPesos(montoTransf)}</p>
-          <p style="text-align:left;">BORRADOS (${pedidosBorrados.length}): ${formatoPesos(totalAnuladoBorrados)}</p>
-          <div style="border:3px solid #000; font-size:20px; margin:10px 0; padding:5px;">
-            TOTAL CAJA: ${formatoPesos(totalCaja)}
+        <head>
+          <style>
+            @page { margin: 0; }
+            body {
+              font-family: 'Courier New', monospace;
+              width: 175px;
+              padding: 6px 4px 42px 4px;
+              margin: 0;
+              color: #000;
+              background: #fff;
+              font-weight: 900;
+              text-transform: uppercase;
+              font-size: 11px;
+            }
+            .linea {
+              display: flex;
+              justify-content: space-between;
+              gap: 6px;
+              padding: 2px 0;
+            }
+            .op {
+              display: inline-block;
+              width: 14px;
+            }
+            .sep {
+              border-top: 2px solid #000;
+              margin: 5px 0;
+            }
+            .sep-suave {
+              border-top: 1px dashed #000;
+              margin: 5px 0;
+            }
+          </style>
+        </head>
+        <body>
+          <div style="text-align:center;font-size:14px;">BAR LOS PRIMOS</div>
+          <div class="linea"><span>FECHA:</span><span>${escaparHtml(fechaManual)}</span></div>
+          <div class="linea"><span>TURNO:</span><span>${escaparHtml(turno)}</span></div>
+          <div class="sep-suave"></div>
+
+          <div class="linea">
+            <span><span class="op"> </span>VENTA</span>
+            <span>${formatoPesos(totalImportesPedidos)}</span>
           </div>
-          <div style="margin-top:28px; padding-top:8px; border-top:2px dashed #000; font-size:11px;">- - - - - - - - - - - - - - - -</div>
+          <div class="linea">
+            <span><span class="op">-</span>PENDIENTE</span>
+            <span>-${formatoPesos(pendienteCobro)}</span>
+          </div>
+
+          <div class="sep"></div>
+
+          <div class="linea" style="font-size:12px;">
+            <span><span class="op">=</span>COBRADO</span>
+            <span>${formatoPesos(totalCobrado)}</span>
+          </div>
+          <div class="linea">
+            <span><span class="op">+</span>EFECTIVO</span>
+            <span>${formatoPesos(montoEfectivo)}</span>
+          </div>
+          <div class="linea">
+            <span><span class="op">+</span>TRANSF</span>
+            <span>${formatoPesos(montoTransf)}</span>
+          </div>
+          <div class="sep-suave"></div>
+          <div class="linea">
+            <span><span class="op"> </span>SENCILLO</span>
+            <span>${formatoPesos(sencilloInicial)}</span>
+          </div>
+          <div class="linea">
+            <span><span class="op">=</span>EFEC. CAJA</span>
+            <span>${formatoPesos(efectivoEsperadoEnCaja)}</span>
+          </div>
+
+          ${obsHtml}
+
+          <div style="margin-top:26px;padding-top:8px;border-top:2px dashed #000;text-align:center;font-size:10px;"></div>
           <script>window.onload=()=>{window.print();window.close();}</script>
         </body>
       </html>
@@ -786,7 +914,7 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
             <div className="px-7 py-5 border-b border-white/10 flex justify-between items-center shrink-0">
               <div>
                 <h3 className="text-white uppercase text-xs tracking-[0.2em]">
-                  Cierre de Jornada · Bar Los Primos
+                  Cierre de Jornada · Bar Los Primos · Turno {turno}
                 </h3>
               </div>
               <button
@@ -802,79 +930,97 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
             {/* CUERPO EN 2 COLUMNAS */}
             <div className="p-7 grid grid-cols-1 md:grid-cols-2 gap-6 items-start overflow-y-auto">
 
-              {/* COLUMNA IZQUIERDA: FECHA, RESUMEN Y TICKETS REPARTIDORES */}
+              {/* COLUMNA IZQUIERDA: FECHA, SENCILLO, RESUMEN Y TICKETS REPARTIDORES */}
               <div className="space-y-5">
-                <div className="bg-white/5 border border-white/10 rounded-2xl p-3 flex items-center gap-3">
-                  <Calendar size={18} className="text-orange-500 shrink-0" />
-                  <input
-                    type="date"
-                    value={fechaManual}
-                    onChange={(e) => setFechaManual(e.target.value)}
-                    className="bg-transparent text-white outline-none w-full text-sm font-black uppercase"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="bg-white/5 border border-white/10 rounded-2xl p-3 flex items-center gap-3">
+                    <Calendar size={18} className="text-orange-500 shrink-0" />
+                    <input
+                      type="date"
+                      value={fechaManual}
+                      onChange={(e) => setFechaManual(e.target.value)}
+                      className="bg-transparent text-white outline-none w-full text-sm font-black uppercase"
+                    />
+                  </div>
+
+                  <div className="bg-white/5 border border-white/10 rounded-2xl p-3 flex items-center gap-3">
+                    <Coins size={18} className="text-amber-400 shrink-0" />
+                    <div className="w-full">
+                      <label className="block text-[9px] text-gray-400 uppercase">
+                        Sencillo inicial
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="500"
+                        value={sencilloInicial || ''}
+                        onChange={handleCambioSencillo}
+                        placeholder="0"
+                        className="bg-transparent text-amber-300 outline-none w-full text-sm font-black"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 <div className="bg-white/[0.03] border border-white/10 rounded-2xl p-4 space-y-2.5">
                   <div className="flex justify-between">
-                    <span className="text-[10px] text-gray-500 uppercase">Efectivo Caja:</span>
+                    <span className="text-[10px] text-gray-500 uppercase">Sencillo inicial:</span>
+                    <span className="text-[10px] text-amber-300 uppercase">{formatoPesos(sencilloInicial)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[10px] text-gray-500 uppercase">Efectivo ventas:</span>
                     <span className="text-[10px] text-emerald-400 uppercase">{formatoPesos(montoEfectivo)}</span>
                   </div>
+                  <div className="flex justify-between border-t border-white/10 pt-2">
+                    <span className="text-[10px] text-gray-300 uppercase">Efectivo en caja (esp.):</span>
+                    <span className="text-[11px] text-emerald-300 uppercase">{formatoPesos(efectivoEsperadoEnCaja)}</span>
+                  </div>
                   <div className="flex justify-between">
-                    <span className="text-[10px] text-gray-500 uppercase">Transferencias ({cantTransf}):</span>
+                    <span className="text-[10px] text-gray-500 uppercase">Transferencia ({cantTransf}):</span>
                     <span className="text-[10px] text-blue-400 uppercase">{formatoPesos(montoTransf)}</span>
                   </div>
-                  {pendienteCobro > 0 && (
-                    <div className="flex justify-between">
-                      <span className="text-[10px] text-gray-500 uppercase">Por cobrar:</span>
-                      <span className="text-[10px] text-amber-300 uppercase">{formatoPesos(pendienteCobro)}</span>
-                    </div>
-                  )}
                   <div className="flex justify-between">
-                    <span className="text-[10px] text-gray-500 uppercase">Comisión Repartos:</span>
-                    <span className="text-[10px] text-white uppercase">{formatoPesos(valorComisionBase)} c/prod.</span>
+                    <span className="text-[10px] text-gray-500 uppercase">Pendiente:</span>
+                    <span className="text-[10px] text-orange-400 uppercase">{formatoPesos(pendienteCobro)}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-[10px] text-gray-500 uppercase">Pedidos Borrados ({pedidosBorrados.length}):</span>
-                    <span className="text-[10px] text-red-400 uppercase">{formatoPesos(totalAnuladoBorrados)}</span>
+                  <div className="flex justify-between border-t border-white/10 pt-2">
+                    <span className="text-[10px] text-gray-300 uppercase">Venta total:</span>
+                    <span className="text-[11px] text-white uppercase">{formatoPesos(totalImportesPedidos)}</span>
                   </div>
                 </div>
 
-                {/* TICKETS DE CUENTA POR REPARTIDOR */}
-                <div className="space-y-2.5">
-                  <div className="flex items-center gap-2 px-1">
-                    <Bike size={15} className="text-orange-500" />
-                    <span className="text-[10px] text-gray-300 uppercase tracking-wider">
-                      Tickets cuenta repartidores
-                    </span>
+                {/* REPARTIDORES */}
+                <div className="bg-white/[0.03] border border-white/10 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-[10px] text-gray-400 uppercase">
+                    <Bike size={14} className="text-orange-500" />
+                    <span>Cuentas Repartidores</span>
                   </div>
-
                   {cuentasRepartidores.length === 0 ? (
-                    <p className="text-[10px] text-gray-600 uppercase px-1">
-                      Sin repartos asignados hoy.
-                    </p>
+                    <p className="text-[11px] text-gray-600 uppercase">Sin repartos entregados</p>
                   ) : (
                     <div className="space-y-2">
-                      {cuentasRepartidores.map((cuenta) => (
+                      {cuentasRepartidores.map((c) => (
                         <div
-                          key={cuenta.repartidor}
-                          className="bg-white/5 border border-white/10 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2"
+                          key={c.repartidor}
+                          className="flex items-center justify-between gap-2 bg-black/40 border border-white/5 rounded-xl px-3 py-2"
                         >
-                          <div className="min-w-0">
-                            <p className="text-[11px] text-white uppercase truncate">
-                              {cuenta.repartidor}
-                            </p>
-                            <p className="text-[9px] text-gray-400 uppercase">
-                              {cuenta.viajes} {cuenta.viajes === 1 ? 'viaje' : 'viajes'} · {cuenta.productos} prod. · {formatoPesos(cuenta.totalPagar)}
-                            </p>
+                          <div>
+                            <div className="text-xs text-white uppercase">{c.repartidor}</div>
+                            <div className="text-[10px] text-gray-500 uppercase">
+                              {c.viajes} viajes · {c.productos} prod.
+                            </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => imprimirCuentaRepartidor(cuenta)}
-                            disabled={bloqueado}
-                            className="bg-orange-500 text-black px-3 py-2 rounded-xl text-[9px] font-black uppercase flex items-center gap-1 hover:bg-orange-400 transition-colors shrink-0 disabled:opacity-50 cursor-pointer"
-                          >
-                            <Printer size={12} /> Ticket
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-emerald-400">{formatoPesos(c.totalPagar)}</span>
+                            <button
+                              type="button"
+                              onClick={() => imprimirCuentaRepartidor(c)}
+                              className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                              title="Imprimir cuenta"
+                            >
+                              <Printer size={13} />
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -882,76 +1028,85 @@ const BotonCierreCaja = ({ pedidos = [], onBorrarTodo }) => {
                 </div>
               </div>
 
-              {/* COLUMNA DERECHA: ADVERTENCIA DESTACADA + ACCIONES DE CIERRE */}
-              <div className="space-y-4">
-                {pedidosConPendientes.length > 0 ? (
-                  <div className="bg-red-500/15 border-2 border-red-500/60 rounded-2xl p-4 space-y-2.5 shadow-[0_0_25px_rgba(239,68,68,0.15)]">
-                    <div className="flex items-center justify-between gap-2 text-red-400">
-                      <div className="flex items-center gap-2">
-                        <AlertTriangle size={18} className="shrink-0 text-red-400 animate-pulse" />
-                        <span className="text-xs uppercase tracking-wider">
-                          ¡Atención! Pedidos pendientes
-                        </span>
-                      </div>
-                      <span className="bg-red-500 text-white text-[10px] px-2.5 py-0.5 rounded-full">
-                        {pedidosConPendientes.length}
-                      </span>
+              {/* COLUMNA DERECHA: PENDIENTES, BORRADOS Y OBSERVACIONES */}
+              <div className="space-y-5">
+                {pedidosConPendientes.length > 0 && (
+                  <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 space-y-2">
+                    <div className="flex items-center gap-2 text-[10px] text-amber-300 uppercase">
+                      <AlertTriangle size={14} />
+                      <span>Pendientes ({pedidosConPendientes.length})</span>
                     </div>
-
-                    <p className="text-[10px] text-red-200/90 uppercase leading-snug">
-                      Revisá antes de cerrar si faltó marcar pago, entrega o borrar alguno:
-                    </p>
-
-                    <div className="space-y-1.5 pt-1 max-h-48 overflow-y-auto">
-                      {pedidosConPendientes.map((ped) => (
-                        <div
-                          key={ped.id ?? `${ped.cliente}-${ped.faltantesTexto}`}
-                          className="bg-black/50 border border-red-500/25 rounded-xl px-3 py-1.5 flex items-center justify-between gap-2 text-[10px]"
-                        >
-                          <span className="text-white truncate">
-                            #{ped.id ?? 'S/N'} · {ped.cliente || 'S/N'}
-                          </span>
-                          <span className="text-amber-300 uppercase shrink-0">
-                            {ped.faltantesTexto}
-                          </span>
+                    <div className="max-h-32 overflow-y-auto space-y-1 text-[10px] text-amber-100/90">
+                      {pedidosConPendientes.map((p) => (
+                        <div key={p.id ?? p.cliente} className="flex justify-between gap-2">
+                          <span className="truncate">#{p.id ?? 'S/N'} {p.cliente || 'S/N'}</span>
+                          <span className="text-amber-300 shrink-0 uppercase">{p.faltantesTexto}</span>
                         </div>
                       ))}
                     </div>
                   </div>
-                ) : (
-                  <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-4">
-                    <p className="text-[10px] text-emerald-400 uppercase tracking-wider">
-                      Todo al día: no hay pedidos sin pagar ni sin entregar.
-                    </p>
-                  </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={imprimirTicketRapido}
-                    disabled={bloqueado}
-                    className="bg-white text-black py-4 rounded-2xl font-black text-[10px] uppercase flex flex-col items-center gap-2 hover:bg-orange-500 transition-all disabled:opacity-50 cursor-pointer"
-                  >
-                    <Printer size={18} /> Ticket Rápido
-                  </button>
-                  <button
-                    type="button"
-                    onClick={descargarPDFReporte}
-                    disabled={bloqueado}
-                    className="bg-orange-600 text-white py-4 rounded-2xl font-black text-[10px] uppercase flex flex-col items-center gap-2 hover:bg-orange-500 transition-all disabled:opacity-50 cursor-pointer"
-                  >
-                    <FileDown size={18} /> {enviandoPDF ? 'Enviando...' : 'PDF + Email'}
-                  </button>
+                <div className="bg-white/[0.03] border border-white/10 rounded-2xl p-4 space-y-2">
+                  <div className="text-[10px] text-gray-400 uppercase">
+                    Pedidos borrados del día ({pedidosBorrados.length})
+                  </div>
+                  {pedidosBorrados.length === 0 ? (
+                    <p className="text-[11px] text-gray-600 uppercase">Sin anulaciones registradas</p>
+                  ) : (
+                    <div className="max-h-28 overflow-y-auto space-y-1 text-[10px] text-gray-300">
+                      {pedidosBorrados.map((b, idx) => (
+                        <div key={b.uid ?? `${b.id}-${idx}`} className="flex justify-between gap-2">
+                          <span className="truncate">#{b.id ?? 'S/N'} {b.cliente || 'S/N'}</span>
+                          <span className="text-red-400 shrink-0">{formatoPesos(b.importe)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
+
+                <div className="space-y-2">
+                  <label className="block text-[10px] text-gray-400 uppercase">
+                    Observaciones
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={observaciones}
+                    onChange={(e) => setObservaciones(e.target.value)}
+                    className="w-full bg-white/5 border border-white/10 rounded-2xl p-3 text-xs text-white placeholder:text-gray-600 outline-none focus:border-orange-500/50 resize-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* PIE DE ACCIONES */}
+            <div className="px-7 py-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 shrink-0 bg-black/40">
+              <button
+                type="button"
+                disabled={bloqueado}
+                onClick={handleReiniciarDia}
+                className="bg-red-600/20 hover:bg-red-600 disabled:opacity-50 text-red-300 hover:text-white border border-red-500/40 px-4 py-2.5 rounded-2xl text-[10px] uppercase flex items-center gap-2 cursor-pointer transition-colors"
+              >
+                <Trash2 size={14} /> {reiniciandoDia ? 'Reiniciando...' : 'Reiniciar día'}
+              </button>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={bloqueado}
+                  onClick={imprimirTicketRapido}
+                  className="bg-white/10 hover:bg-white/20 disabled:opacity-50 text-white px-4 py-2.5 rounded-2xl text-[10px] uppercase flex items-center gap-2 cursor-pointer transition-colors"
+                >
+                  <Printer size={14} /> Ticket rápido
+                </button>
 
                 <button
                   type="button"
-                  onClick={handleReiniciarDia}
                   disabled={bloqueado}
-                  className="w-full bg-red-950/50 border border-red-500/35 text-red-300 py-3.5 rounded-2xl font-black text-[10px] uppercase flex items-center justify-center gap-2 hover:bg-red-600 hover:text-white transition-all disabled:opacity-50 cursor-pointer"
+                  onClick={descargarPDFReporte}
+                  className="bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white px-5 py-2.5 rounded-2xl text-[10px] uppercase flex items-center gap-2 cursor-pointer transition-colors shadow-lg"
                 >
-                  <Trash2 size={15} /> {reiniciandoDia ? 'Reiniciando...' : 'Reiniciar día y borrar cuaderno'}
+                  <FileDown size={14} /> {enviandoPDF ? 'Generando PDF...' : 'PDF + Enviar mail'}
                 </button>
               </div>
             </div>

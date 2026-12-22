@@ -142,12 +142,12 @@ function AppContent() {
 
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (e.key === 'Control') {
-        if (window.location.pathname === '/') {
-          navigate('/cuaderno');
-        } else {
-          navigate('/');
-        }
+      if (e.key !== 'Shift' || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+
+      if (window.location.pathname === '/') {
+        navigate('/cuaderno');
+      } else {
+        navigate('/');
       }
     };
 
