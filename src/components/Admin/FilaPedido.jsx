@@ -87,7 +87,7 @@ const resolverPagoAlEntregar = (pagado, importeTotal) => {
 
     const texto = String(pagado).trim().toUpperCase();
     if (texto === 'PENDIENTE' || texto === 'SIN PAGAR') {
-        return 'PENDIENTE';
+        return 'EFECTIVO'; // antes devolvía 'PENDIENTE'
     }
     if (!texto.startsWith('PARCIAL')) {
         return pagado;
