@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useContext, useRef, useMemo } from 'react';
-import { api } from '../services/api';
+import { api, normalizarTurnoActivo } from '../services/api';
 import { StockContext } from '../context/StockContext';
 import { imprimirComanda } from '../services/PrintService';
+import {
+    ajustarStockPorProducto,
+    leerStockStorage
+} from '../services/stockInsumos';
 import { XCircle } from 'lucide-react';
 
 // Componentes
@@ -108,7 +112,7 @@ const normalizarItemCajero = (item = {}, index = 0) => {
         ...item,
         id: `${item.id ?? 'item'}-${index}-${generarIdItem()}`,
         cantidad,
-        precioUnitario: precioUnitario || (subtotal / cantidad),
+        precioUnitario: precioUnitario || subtotal / cantidad,
         hidden_nombre: hiddenNombre,
         hidden_precio: subtotal,
         hidden_clase: hiddenClase,
@@ -119,21 +123,23 @@ const normalizarItemCajero = (item = {}, index = 0) => {
 const PuntoVenta = ({ turno = 'NOCHE' }) => {
     const { descontarStock } = useContext(StockContext);
     const inputBusquedaRef = useRef(null);
+    const turnoNorm = normalizarTurnoActivo(turno);
 
     // Estados
     const [productos, setProductos] = useState({});
     const [configs, setConfigs] = useState([]);
-    const [cliente, setCliente] = useState("");
+    const [cliente, setCliente] = useState('');
     const [carrito, setCarrito] = useState([]);
-    const [filtro, setFiltro] = useState("");
+    const [filtro, setFiltro] = useState('');
     const [idEdicion, setIdEdicion] = useState(null);
     const [procesando, setProcesando] = useState(false);
-    const [avisoEstado, setAvisoEstado] = useState("");
+    const [avisoEstado, setAvisoEstado] = useState('');
+    const [stockTurno, setStockTurno] = useState(() => leerStockStorage(turnoNorm));
 
     const [config, setConfig] = useState({
-        nombre: "",
+        nombre: '',
         precioBase: 0,
-        clase: "",
+        clase: '',
         imagen: null,
         agregados: {},
         ingredientes: { ...INGREDIENTES_BASE_POR_DEFECTO }
@@ -143,6 +149,19 @@ const PuntoVenta = ({ turno = 'NOCHE' }) => {
         () => configs.filter((c) => c.tipo === 'adicion'),
         [configs]
     );
+
+    useEffect(() => {
+        setStockTurno(leerStockStorage(turnoNorm));
+
+        const onStockChange = (e) => {
+            if (!e?.detail || normalizarTurnoActivo(e.detail.turno) === turnoNorm) {
+                setStockTurno(e?.detail?.stock ?? leerStockStorage(turnoNorm));
+            }
+        };
+
+        window.addEventListener('bar_los_primos_stock_change', onStockChange);
+        return () => window.removeEventListener('bar_los_primos_stock_change', onStockChange);
+    }, [turnoNorm]);
 
     // 1. CARGA INICIAL Y DETECCIÓN DE EDICIÓN
     useEffect(() => {
@@ -174,7 +193,6 @@ const PuntoVenta = ({ turno = 'NOCHE' }) => {
                 });
                 setConfigs(resConfigs.data || resConfigs || []);
 
-                // REVISAR SI VENIMOS DE LA PANTALLA DE PEDIDOS PARA EDITAR
                 const edicionGuardada = localStorage.getItem('carrito_edicion');
                 if (edicionGuardada) {
                     const data = JSON.parse(edicionGuardada);
@@ -184,12 +202,12 @@ const PuntoVenta = ({ turno = 'NOCHE' }) => {
                         );
 
                         setIdEdicion(data.idPedido);
-                        setCliente(limpiarNombreEdicion(data.cliente || ""));
+                        setCliente(limpiarNombreEdicion(data.cliente || ''));
                         setCarrito(carritoNormalizado);
                     }
                 }
             } catch (err) {
-                console.error("Error cargando datos", err);
+                console.error('Error cargando datos', err);
             }
         };
         cargarTodo();
@@ -199,37 +217,44 @@ const PuntoVenta = ({ turno = 'NOCHE' }) => {
         localStorage.removeItem('carrito_edicion');
         setIdEdicion(null);
         setCarrito([]);
-        setCliente("");
-        setFiltro("");
-        setAvisoEstado("");
+        setCliente('');
+        setFiltro('');
+        setAvisoEstado('');
     };
 
+    // Solo abre Tildador o agrega directo; NUNCA descuenta stock antes de confirmar
     const seleccionarProducto = (p, clase) => {
         const reglas = REGLAS_MENU[clase] || { adicionales: false, ingredientes: false };
         const precioUnitario = Math.floor(Number(p.precio) || 0);
-        setAvisoEstado("");
+        setAvisoEstado('');
 
         if (!reglas.adicionales && !reglas.ingredientes) {
-            setCarrito((prev) => [
-                ...prev,
-                {
-                    id: generarIdItem(),
-                    hidden_nombre: p.nombre.toUpperCase(),
-                    precioUnitario,
-                    hidden_precio: precioUnitario,
-                    hidden_clase: clase,
-                    imagen: p.imagen || null,
-                    cantidad: 1
-                }
-            ]);
-            setFiltro("");
+            const nuevoItem = {
+                id: generarIdItem(),
+                hidden_nombre: p.nombre.toUpperCase(),
+                precioUnitario,
+                hidden_precio: precioUnitario,
+                hidden_clase: clase,
+                imagen: p.imagen || null,
+                cantidad: 1
+            };
+
+            const actualizado = ajustarStockPorProducto(turnoNorm, nuevoItem, clase, -1);
+            if (actualizado === null) {
+                setAvisoEstado('No hay stock suficiente para agregar este producto.');
+                return;
+            }
+            if (actualizado) setStockTurno(actualizado);
+
+            setCarrito((prev) => [...prev, nuevoItem]);
+            setFiltro('');
             inputBusquedaRef.current?.focus();
             return;
         }
 
         let ingredientesBase = {};
         if (reglas.ingredientes) {
-            const esEspecial = p.nombre.toUpperCase().includes("ESPECIAL");
+            const esEspecial = p.nombre.toUpperCase().includes('ESPECIAL');
             ingredientesBase = {
                 ...INGREDIENTES_BASE_POR_DEFECTO,
                 ...(esEspecial && { queso: true, huevo: true, jamon: true })
@@ -253,6 +278,7 @@ const PuntoVenta = ({ turno = 'NOCHE' }) => {
         });
     };
 
+    // Descuenta stock SOLO cuando el usuario confirma en Tildador
     const agregarAlCarrito = () => {
         const reglas = REGLAS_MENU[config.clase] || { adicionales: false, ingredientes: false };
         let extrasTxt = [];
@@ -276,38 +302,43 @@ const PuntoVenta = ({ turno = 'NOCHE' }) => {
             const sacados = Object.entries(config.ingredientes)
                 .filter(([nom, activo]) => !activo && nom.toLowerCase() !== 'aji')
                 .map(([nom]) => `SIN ${nom.toUpperCase()}`);
-            const estadoAji = config.ingredientes.aji ? "CON AJI" : "SIN AJI";
+            const estadoAji = config.ingredientes.aji ? 'CON AJI' : 'SIN AJI';
             detalleFinal += ` (${[estadoAji, ...sacados].join(', ')})`;
         }
 
         const precioUnitario = Math.floor(Number(config.precioBase) || 0) + precioExtraTotal;
+        const nuevoItem = {
+            id: generarIdItem(),
+            hidden_nombre: detalleFinal,
+            precioUnitario,
+            hidden_precio: Math.round(precioUnitario),
+            hidden_clase: config.clase,
+            imagen: config.imagen || null,
+            cantidad: 1
+        };
 
-        setCarrito((prev) => [
-            ...prev,
-            {
-                id: generarIdItem(),
-                hidden_nombre: detalleFinal,
-                precioUnitario,
-                hidden_precio: Math.round(precioUnitario),
-                hidden_clase: config.clase,
-                imagen: config.imagen || null,
-                cantidad: 1
-            }
-        ]);
+        const actualizado = ajustarStockPorProducto(turnoNorm, nuevoItem, config.clase, -1);
+        if (actualizado === null) {
+            setAvisoEstado('No hay stock suficiente para confirmar este producto.');
+            return;
+        }
+        if (actualizado) setStockTurno(actualizado);
 
-        setConfig((prev) => ({ ...prev, nombre: "", imagen: null }));
-        setFiltro("");
+        setCarrito((prev) => [...prev, nuevoItem]);
+        setConfig((prev) => ({ ...prev, nombre: '', imagen: null }));
+        setFiltro('');
+        setTimeout(() => inputBusquedaRef.current?.focus(), 30);
     };
 
     const finalizarVenta = async () => {
         const clienteLimpio = cliente.trim().toUpperCase();
         if (carrito.length === 0 || !clienteLimpio || procesando) {
-            setAvisoEstado("Completá el cliente y agregá al menos un producto.");
+            setAvisoEstado('Completá el cliente y agregá al menos un producto.');
             return;
         }
 
         setProcesando(true);
-        setAvisoEstado("");
+        setAvisoEstado('');
         try {
             const carritoListo = carrito.map((item, idx) => normalizarItemCajero(item, idx));
             const importeTotal = carritoListo.reduce(
@@ -329,7 +360,7 @@ const PuntoVenta = ({ turno = 'NOCHE' }) => {
                 detalleTicket: resumenTexto,
                 importe: importeTotal,
                 cantidad: cantidadTotal,
-                statu: "0",
+                statu: '0',
                 pagado: 0,
                 pj: 0
             };
@@ -347,7 +378,7 @@ const PuntoVenta = ({ turno = 'NOCHE' }) => {
                     extraerIdObjeto(respuesta?.data?.pedido) ??
                     extraerIdObjeto(respuesta);
 
-                if (idGenerado === undefined || idGenerado === null || String(idGenerado).trim() === "") {
+                if (idGenerado === undefined || idGenerado === null || String(idGenerado).trim() === '') {
                     const resPedidos = await api.getPedidos();
                     const listaPedidos = extraerListaPedidos(resPedidos);
 
@@ -365,7 +396,7 @@ const PuntoVenta = ({ turno = 'NOCHE' }) => {
                     }
                 }
 
-                imprimirComanda({ ...pedidoFinal, id: idGenerado ?? "S/N" });
+                imprimirComanda({ ...pedidoFinal, id: idGenerado ?? 'S/N' });
 
                 const sumaPanSan = carritoListo
                     .filter((i) =>
@@ -381,12 +412,12 @@ const PuntoVenta = ({ turno = 'NOCHE' }) => {
             }
 
             setCarrito([]);
-            setCliente("");
-            setFiltro("");
+            setCliente('');
+            setFiltro('');
             setTimeout(() => inputBusquedaRef.current?.focus(), 50);
         } catch (err) {
-            console.error("Error en finalizarVenta:", err);
-            setAvisoEstado("Error al procesar la operación.");
+            console.error('Error en finalizarVenta:', err);
+            setAvisoEstado('Error al procesar la operación.');
         } finally {
             setProcesando(false);
         }
@@ -419,11 +450,13 @@ const PuntoVenta = ({ turno = 'NOCHE' }) => {
                 <div className="flex-1 h-full overflow-hidden">
                     <ListaProductos
                         productos={productos}
-                        turno={turno}
+                        turno={turnoNorm}
                         filtro={filtro}
                         setFiltro={setFiltro}
                         onSeleccionar={seleccionarProducto}
                         inputRef={inputBusquedaRef}
+                        stockInsumos={stockTurno}
+                        carrito={carrito}
                     />
                 </div>
 
@@ -434,6 +467,7 @@ const PuntoVenta = ({ turno = 'NOCHE' }) => {
                             setConfig={setConfig}
                             onAgregar={agregarAlCarrito}
                             adicionalesDB={adicionalesDB}
+                            turno={turnoNorm}
                         />
                     ) : (
                         <ResumenPedido
@@ -444,6 +478,7 @@ const PuntoVenta = ({ turno = 'NOCHE' }) => {
                             onConfirmar={finalizarVenta}
                             esEdicion={!!idEdicion}
                             procesando={procesando}
+                            turno={turnoNorm}
                         />
                     )}
                 </div>

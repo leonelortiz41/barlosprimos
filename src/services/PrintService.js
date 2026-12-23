@@ -11,7 +11,7 @@ const limpiarNombre = (nombre) => {
   return escaparHtml(String(nombre).trim().toLowerCase());
 };
 
-const extraerNombreSolo = (pedidoData) => {
+const extraerNombreSolo = (pedidoData, maxPalabras = 0) => {
   const esObj = typeof pedidoData === 'object' && pedidoData !== null;
 
   const candidatoDirecto = esObj
@@ -64,8 +64,8 @@ const extraerNombreSolo = (pedidoData) => {
 
   if (!texto) return numeroMesaFallback;
 
-  // Toma como máximo las primeras 3 palabras
-  return texto.split(' ').slice(0, 3).join(' ');
+  const palabras = texto.split(' ');
+  return maxPalabras > 0 ? palabras.slice(0, maxPalabras).join(' ') : texto;
 };
 
 const esPedidoMesa = (pedidoData) => {
@@ -304,6 +304,8 @@ const ESTILOS_BASE_TERMICA = `
     background: #fff;
     text-transform: lowercase;
     font-weight: 900;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .header {
     text-align: center;
@@ -405,7 +407,7 @@ export const imprimirComanda = (pedidoData, tipo = 'COCINA') => {
       ? escaparHtml(idCrudo)
       : 'S/N';
 
-  const nombreCocina = limpiarNombre(extraerNombreSolo(pedidoData));
+  const nombreCocina = limpiarNombre(extraerNombreSolo(pedidoData, 0));
 
   const contenido = `
     <html>
@@ -422,6 +424,8 @@ export const imprimirComanda = (pedidoData, tipo = 'COCINA') => {
             border: 2px solid #000;
             margin: 6px 0 8px 0;
             padding: 5px 4px;
+            overflow-wrap: anywhere;
+            word-break: break-word;
           }
           .linea-mesa {
             margin-top: 3px;
@@ -568,9 +572,11 @@ export const imprimirHojaRuta = (nombreRepartidor, pedidos = [], opciones = {}) 
         ];
       }
 
+      const nombrePedido = limpiarNombre(extraerNombreSolo(p, 0));
+
       return `
         <div class="pedido">
-          <strong>${limpiarNombre(p.cliente)}</strong><br>
+          <strong>${nombrePedido}</strong><br>
           ${bloquePagoHtml}
           ${
             vueltoPedido > 0

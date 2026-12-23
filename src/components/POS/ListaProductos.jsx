@@ -1,6 +1,21 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Search, Utensils, ChevronRight, X } from 'lucide-react';
+import { Search, Utensils, ChevronRight, X, AlertTriangle } from 'lucide-react';
 import { getImagenUrl, filtrarProductosPorTurno, normalizarTurnoActivo } from '../../services/api.js';
+import {
+  STOCK_EVENT_NAME,
+  leerStockStorage,
+  detectarInsumoProducto
+} from '../../services/stockInsumos.js';
+
+const ETIQUETAS_INSUMO = {
+  panSandwich: 'pan de sándwich',
+  panJunior: 'pan Junior',
+  panMega: 'pan Mega',
+  pizzas: 'pizzas'
+};
+
+const detectarInsumoItemSeguro = (item) =>
+  detectarInsumoProducto(item, item?.hidden_clase ?? item?.clase ?? item?.categoria ?? '');
 
 const ListaProductos = ({
   productos,
@@ -8,14 +23,65 @@ const ListaProductos = ({
   setFiltro,
   onSeleccionar,
   inputRef,
-  turno = 'NOCHE'
+  turno = 'NOCHE',
+  stockInsumos,
+  carrito = []
 }) => {
   const [categoriaActiva, setCategoriaActiva] = useState('');
   const [imagenesRotas, setImagenesRotas] = useState({});
+  const [avisoStock, setAvisoStock] = useState('');
   const buscadorLocalRef = useRef(null);
+  const timerAvisoRef = useRef(null);
   const refBuscador = inputRef ?? buscadorLocalRef;
 
   const turnoActual = normalizarTurnoActivo(turno);
+  const [stockInterno, setStockInterno] = useState(() => leerStockStorage(turnoActual));
+
+  const mostrarAvisoSinStock = (insumoKey) => {
+    const etiqueta = ETIQUETAS_INSUMO[insumoKey] || 'este producto';
+    setAvisoStock(`Ya no hay stock (${etiqueta})`);
+    if (timerAvisoRef.current) {
+      window.clearTimeout(timerAvisoRef.current);
+    }
+    timerAvisoRef.current = window.setTimeout(() => {
+      setAvisoStock('');
+    }, 2400);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (timerAvisoRef.current) {
+        window.clearTimeout(timerAvisoRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setStockInterno(leerStockStorage(turnoActual));
+
+    const handleStockChange = (e) => {
+      if (!e?.detail || normalizarTurnoActivo(e.detail.turno) === turnoActual) {
+        setStockInterno(e?.detail?.stock ?? leerStockStorage(turnoActual));
+      }
+    };
+
+    window.addEventListener(STOCK_EVENT_NAME, handleStockChange);
+    return () => window.removeEventListener(STOCK_EVENT_NAME, handleStockChange);
+  }, [turnoActual]);
+
+  const stockActivo = stockInsumos ?? stockInterno;
+
+  // Unidades ya cargadas en el carrito por insumo (fallback si el padre no muta stockInsumos)
+  const enCarritoPorInsumo = useMemo(() => {
+    const mapa = { panSandwich: 0, panJunior: 0, panMega: 0, pizzas: 0 };
+    for (const item of carrito ?? []) {
+      const key = detectarInsumoItemSeguro(item);
+      if (key) {
+        mapa[key] += Math.max(1, parseInt(item?.cantidad, 10) || 1);
+      }
+    }
+    return mapa;
+  }, [carrito]);
 
   useEffect(() => {
     const enfocarBuscador = () => {
@@ -84,19 +150,56 @@ const ListaProductos = ({
     [seccionesFiltradas]
   );
 
+  const obtenerStockDisponible = (producto, categoria, baseStock) => {
+    const insumoKey = detectarInsumoProducto(producto, categoria);
+    if (!insumoKey || !baseStock) return { insumoKey, disponible: null };
+    const rawStock = baseStock[insumoKey];
+    if (typeof rawStock !== 'number') return { insumoKey, disponible: null };
+    return { insumoKey, disponible: Math.max(0, rawStock) };
+  };
+
+  const manejarSeleccionProducto = (producto, categoria) => {
+    const base = stockActivo ?? leerStockStorage(turnoActual);
+    const { insumoKey, disponible } = obtenerStockDisponible(producto, categoria, base);
+
+    if (insumoKey && typeof disponible === 'number') {
+      const reservado = !stockInsumos ? enCarritoPorInsumo[insumoKey] || 0 : 0;
+      const restante = Math.max(0, disponible - reservado);
+      if (restante <= 0) {
+        mostrarAvisoSinStock(insumoKey);
+        return;
+      }
+    }
+
+    // No descuenta aquí: el descuento definitivo ocurre al confirmar en ResumenPedido / modal
+    onSeleccionar(producto, categoria);
+  };
+
   const manejarKeyDownBusqueda = (e) => {
     if (e.key === 'Enter' && filtroNormalizado && totalResultadosBusqueda === 1) {
       const unicaSeccion = seccionesFiltradas[0];
       const unicoProducto = unicaSeccion?.items?.[0];
       if (unicoProducto) {
         e.preventDefault();
-        onSeleccionar(unicoProducto, unicaSeccion.categoria);
+        manejarSeleccionProducto(unicoProducto, unicaSeccion.categoria);
       }
     }
   };
 
   return (
-    <div className="flex flex-col h-full bg-[#0a0a0a] border border-gray-800 rounded-2xl overflow-hidden shadow-2xl">
+    <div className="relative flex flex-col h-full bg-[#0a0a0a] border border-gray-800 rounded-2xl overflow-hidden shadow-2xl">
+      {/* TOAST FLOTANTE SIN STOCK */}
+      {avisoStock && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-red-600 text-white border border-red-300/40 shadow-2xl text-xs font-black uppercase tracking-wide animate-bounce"
+        >
+          <AlertTriangle size={15} className="shrink-0" />
+          <span>{avisoStock}</span>
+        </div>
+      )}
+
       {/* CABECERA COMPACTA: BUSCADOR Y TABS */}
       <div className="border-b border-gray-800 bg-gray-900/20 shrink-0">
         <div className="p-2.5 sm:p-3 flex flex-col gap-2">
@@ -146,26 +249,28 @@ const ListaProductos = ({
           </div>
         </div>
 
-        {/* NAVEGADOR DE CATEGORÍAS COMPACTO */}
+        {/* NAVEGADOR DE CATEGORÍAS UNO A LA PAR */}
         {!filtroNormalizado && categorias.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1 px-2.5 sm:px-3 pb-2.5">
-            {categorias.map((cat) => {
-              const activa = categoriaActiva === cat;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setCategoriaActiva(cat)}
-                  className={`px-2 py-1 rounded-lg text-[10px] font-black uppercase tracking-wide whitespace-nowrap transition-all border cursor-pointer ${
-                    activa
-                      ? 'bg-green-500 text-black border-green-500 shadow-sm shadow-green-500/20'
-                      : 'bg-gray-900/60 text-gray-400 border-gray-800 hover:text-white hover:border-gray-600'
-                  }`}
-                >
-                  {cat}
-                </button>
-              );
-            })}
+          <div className="px-2.5 sm:px-3 pb-2.5 overflow-x-auto">
+            <div className="grid grid-flow-col auto-cols-fr gap-1.5 min-w-full">
+              {categorias.map((cat) => {
+                const activa = categoriaActiva === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCategoriaActiva(cat)}
+                    className={`w-full h-full px-2.5 py-2 rounded-lg text-[10px] font-black uppercase tracking-wide whitespace-nowrap flex items-center justify-center text-center transition-all border cursor-pointer ${
+                      activa
+                        ? 'bg-green-500 text-black border-green-500 shadow-sm shadow-green-500/20'
+                        : 'bg-gray-900/60 text-gray-400 border-gray-800 hover:text-white hover:border-gray-600'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>
@@ -222,14 +327,66 @@ const ListaProductos = ({
                     const claveProd = `${categoria}-${p.id}`;
                     const srcImagen = !imagenesRotas[claveProd] ? getImagenUrl(p.imagen) : '';
 
+                    const { insumoKey, disponible } = obtenerStockDisponible(
+                      p,
+                      categoria,
+                      stockActivo
+                    );
+                    const reservado = !stockInsumos && insumoKey ? enCarritoPorInsumo[insumoKey] || 0 : 0;
+                    const cantidadStock =
+                      typeof disponible === 'number'
+                        ? Math.max(0, disponible - reservado)
+                        : null;
+                    const umbral = stockActivo?.umbralAviso ?? 5;
+
+                    const sinStock = cantidadStock !== null && cantidadStock <= 0;
+                    const stockBajo =
+                      cantidadStock !== null && cantidadStock > 0 && cantidadStock <= umbral;
+
+                    const cardColorClass = sinStock
+                      ? 'bg-red-950/60 border-red-500 opacity-75 cursor-not-allowed shadow-[0_0_16px_rgba(239,68,68,0.2)]'
+                      : stockBajo
+                      ? 'bg-amber-500/15 border-amber-400/70 hover:border-amber-300 hover:bg-amber-500/25 cursor-pointer shadow-[0_0_12px_rgba(245,158,11,0.15)]'
+                      : 'bg-gray-900/35 border-gray-800/70 hover:border-green-500 hover:bg-gray-800/40 cursor-pointer';
+
+                    const tituloColorClass = sinStock
+                      ? 'text-red-200'
+                      : stockBajo
+                      ? 'text-amber-100 group-hover:text-amber-50'
+                      : 'text-gray-100 group-hover:text-green-400';
+
+                    const precioColorClass = sinStock
+                      ? 'text-red-300'
+                      : stockBajo
+                      ? 'text-amber-300'
+                      : 'text-green-400';
+
+                    const flechaColorClass = sinStock
+                      ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                      : stockBajo
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-400/40 group-hover:bg-amber-400 group-hover:text-black'
+                      : 'bg-green-500/10 text-green-500 border-green-500/20 group-hover:bg-green-500 group-hover:text-black';
+
                     return (
                       <button
                         key={claveProd}
                         type="button"
-                        onClick={() => onSeleccionar(p, categoria)}
-                        className="group relative bg-gray-900/35 border border-gray-800/70 p-2.5 rounded-xl text-left hover:border-green-500 hover:bg-gray-800/40 transition-all active:scale-[0.98] overflow-hidden cursor-pointer flex flex-col justify-between"
+                        aria-disabled={sinStock}
+                        onClick={() => manejarSeleccionProducto(p, categoria)}
+                        className={`group relative border p-2.5 rounded-xl text-left transition-all active:scale-[0.98] overflow-hidden flex flex-col justify-between ${cardColorClass}`}
                       >
                         <div>
+                          {(sinStock || stockBajo) && (
+                            <div
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 mb-1.5 rounded-md text-[9px] font-black uppercase tracking-wider ${
+                                sinStock ? 'bg-red-600 text-white' : 'bg-amber-400 text-black'
+                              }`}
+                            >
+                              <AlertTriangle size={10} />
+                              <span>{sinStock ? 'Sin stock' : `Quedan ${cantidadStock}`}</span>
+                            </div>
+                          )}
+
                           {srcImagen && (
                             <div className="w-full h-20 mb-2 rounded-lg overflow-hidden bg-black/60 border border-white/5">
                               <img
@@ -239,26 +396,34 @@ const ListaProductos = ({
                                 onError={() =>
                                   setImagenesRotas((prev) => ({ ...prev, [claveProd]: true }))
                                 }
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                className={`w-full h-full object-cover transition-transform duration-300 ${
+                                  sinStock ? 'opacity-50 grayscale' : 'group-hover:scale-105'
+                                }`}
                               />
                             </div>
                           )}
 
-                          <p className="text-[11px] font-black text-gray-100 uppercase leading-tight mb-2 line-clamp-2 group-hover:text-green-400 transition-colors">
+                          <p
+                            className={`text-[11px] font-black uppercase leading-tight mb-2 line-clamp-2 transition-colors ${tituloColorClass}`}
+                          >
                             {p.nombre}
                           </p>
                         </div>
 
                         <div className="flex items-end justify-between gap-1.5">
                           <div className="flex flex-col">
-                            <span className="text-[9px] text-gray-500 font-bold uppercase">
+                            <span className="text-[9px] text-gray-400 font-bold uppercase">
                               Precio
                             </span>
-                            <span className="text-green-400 font-black text-sm tracking-tight tabular-nums">
+                            <span
+                              className={`font-black text-sm tracking-tight tabular-nums ${precioColorClass}`}
+                            >
                               ${(Number(p.precio) || 0).toLocaleString('es-AR')}
                             </span>
                           </div>
-                          <div className="w-6 h-6 bg-green-500/10 rounded-lg flex items-center justify-center text-green-500 border border-green-500/20 group-hover:bg-green-500 group-hover:text-black transition-all shrink-0">
+                          <div
+                            className={`w-6 h-6 rounded-lg flex items-center justify-center border transition-all shrink-0 ${flechaColorClass}`}
+                          >
                             <ChevronRight size={13} strokeWidth={3.5} />
                           </div>
                         </div>

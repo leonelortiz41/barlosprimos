@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { BrowserRouter as Router, Routes, Route, useNavigate } from 'react-router-dom';
-import { StockProvider } from './context/StockContext';
+import { StockProvider, useStock } from './context/StockContext';
 import { api, normalizarTurnoActivo } from './services/api';
 import Navbar from './components/NavBar';
 import PuntoVenta from './pages/PuntoVenta';
@@ -52,9 +52,14 @@ const esPedidoWebPendiente = (pedido, setConfirmados) => {
 
 function AppContent() {
   const navigate = useNavigate();
+  const { stockPorTurno, actualizarStockTurno } = useStock();
+
   const [tiendaAbierta, setTiendaAbierta] = useState(true);
   const [turno, setTurno] = useState('NOCHE');
   const [pedidosPorConfirmar, setPedidosPorConfirmar] = useState(0);
+
+  const turnoNormalizado = normalizarTurnoActivo(turno);
+  const stockTurnoActual = stockPorTurno?.[turnoNormalizado] ?? null;
 
   const consultarPendientesWeb = useCallback(async () => {
     try {
@@ -98,12 +103,24 @@ function AppContent() {
     };
   }, [consultarEstadoWeb]);
 
-  const handleCambiarTurno = useCallback(async (nuevoTurno) => {
-    const turnoNormalizado = normalizarTurnoActivo(nuevoTurno);
-    await api.setTurnoWeb(turnoNormalizado);
-    setTurno(turnoNormalizado);
-    await consultarEstadoWeb();
-  }, [consultarEstadoWeb]);
+  const handleCambiarTurno = useCallback(
+    async (nuevoTurno) => {
+      const siguienteTurno = normalizarTurnoActivo(nuevoTurno);
+      await api.setTurnoWeb(siguienteTurno);
+      setTurno(siguienteTurno);
+      await consultarEstadoWeb();
+    },
+    [consultarEstadoWeb]
+  );
+
+  const handleCambiarStockInsumos = useCallback(
+    (nuevoStock) => {
+      if (typeof actualizarStockTurno === 'function') {
+        actualizarStockTurno(turnoNormalizado, nuevoStock);
+      }
+    },
+    [actualizarStockTurno, turnoNormalizado]
+  );
 
   const handleEstadoWebChange = useCallback((nuevoEstado) => {
     if (typeof nuevoEstado === 'boolean') {
@@ -160,25 +177,31 @@ function AppContent() {
       <Navbar
         tiendaAbierta={tiendaAbierta}
         pedidosPorConfirmar={pedidosPorConfirmar}
-        turno={turno}
+        turno={turnoNormalizado}
         onCambiarTurno={handleCambiarTurno}
+        stockInsumos={stockTurnoActual}
+        onCambiarStockInsumos={handleCambiarStockInsumos}
       />
       <main className="p-4">
         <Routes>
-          <Route path="/" element={<PuntoVenta turno={turno} />} />
+          <Route path="/" element={<PuntoVenta turno={turnoNormalizado} />} />
           <Route
             path="/cuaderno"
-            element={<Cuaderno onPendientesChange={setPedidosPorConfirmar} turno={turno} />}
+            element={
+              <Cuaderno onPendientesChange={setPedidosPorConfirmar} turno={turnoNormalizado} />
+            }
           />
           <Route
             path="/config"
-            element={<Configuracion turno={turno} onCambiarTurno={handleCambiarTurno} />}
+            element={
+              <Configuracion turno={turnoNormalizado} onCambiarTurno={handleCambiarTurno} />
+            }
           />
           <Route
             path="/config-web"
             element={
               <ConfigAppWeb
-                turno={turno}
+                turno={turnoNormalizado}
                 onEstadoWebChange={handleEstadoWebChange}
               />
             }
